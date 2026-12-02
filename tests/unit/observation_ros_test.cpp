@@ -4,6 +4,7 @@
 #include "critic_features.hpp"
 #include <algorithm>
 #include "store.hpp"
+#include "service.hpp"
 #include <csignal>
 #include <fstream>
 #include <future>
@@ -392,7 +393,16 @@ void live_test(const fs::path &root) {
             coverage.at("max_receipt_gap_ns").get<Ns>()<=1000000000LL,
             "observer processing stall interrupted ROS reception");
   }
-  require(!read_json(session/"state.json").at("receive_queue").at("overflow").get<bool>(),
+  auto observer_state = read_json(session/"state.json");
+  while (!critic_reconfiguration_allowed(profile, observer_state) && monotonic_ns() < deadline) {
+    publish();
+    observer_state = read_json(session/"state.json");
+  }
+  require(observer_state.at("runtime").at("status") == "disabled" &&
+              !observer_state.at("runtime").at("authority_retained").get<bool>() &&
+              critic_reconfiguration_allowed(profile, observer_state),
+          "passive observer must report authority state for first model adoption");
+  require(!observer_state.at("receive_queue").at("overflow").get<bool>(),
           "live observer receive queue overflowed");
   const auto clip = export_window(session, c["window"], root / "live-export");
   const auto artifact = store.import_artifact(clip, "evidence_mcap");

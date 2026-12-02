@@ -165,3 +165,40 @@ does not provide that evidence or silently activate a recovery.
 
 All code changes ship through the normal edge release. The operator publishes
 and installs that release; no direct laptop deployment is required.
+
+## Recipe release rollout
+
+The release packages `recovery_client.hpp` and checks all six installed adapter
+capabilities (the five actions include two retreat transports). These hashes
+derive from the packaged executable; rebuild recipe validation and approval
+against the installed release rather than reusing hashes from a development build.
+The packaged runtime contract lists the five action identities and the mandatory handback
+protocol. Neither the manifest nor capability discovery grants workcell authority.
+
+Apply migration `0051_recovery_recipe_requests.sql` and deploy the matching backend
+before queueing cloud recipe requests. Use the
+[direct recipe submission flow](../observation/WORKFLOW.md#submit-a-library-recipe-without-generation)
+to import, validate, review and install the exact composition.
+
+After the normal in-place `rearguard update --version VERSION`, inspect
+`rearguard service status`, `rearguard workflow show --store STORE`, and
+`rearguard observe status --session SESSION`. Confirm the actual running model
+identity against its immutable manifest and the separately approved
+`physical_critic_reference`, then confirm the current observer's activation
+receipt for the installed deployment and profile revision. A selected model,
+download receipt, installed bundle or prior observer status cannot substitute for
+these runtime checks. An update deferred by retained authority must complete
+through the existing deactivation and fresh-receipt lifecycle.
+
+Only run live recovery after the exact workcell provider, command gate,
+controller topology and action procedures have been commissioned. Record stage
+completion, physical readiness, matching client acknowledgement and verified
+authority handback separately. For `halt_until_operator`, verify the held or
+unconfirmed-hold outcome and absence of automatic handback instead.
+
+Validation on 3 December 2026: a fresh native macOS build passed all 22 CTest
+suites, including recipe submission/rejection and recovery regressions. Backend
+checks passed 22 tests plus two subtests; the isolated PostgreSQL migration test
+passed. Local installation verified the policy gate header and action catalog.
+The updated ROS release workflow was parsed but not executed here. No release,
+hosted migration, edge receipt or physical commissioning result is claimed.

@@ -32,8 +32,10 @@ template <class F> void rejects(F action, const std::string &fragment = "") {
 struct Fixture {
   fs::path root =
       fs::temp_directory_path() / ("harness-native-test-" + unique_id());
-  Store store = Store::create(root / "store", HARNESS_OBSERVATION_CONFIG);
-  Json binding = store.snapshot()["binding"];
+  Store store;
+  Json binding;
+  explicit Fixture(const fs::path &config = HARNESS_OBSERVATION_CONFIG)
+      : store(Store::create(root / "store", config)), binding(store.snapshot()["binding"]) {}
   ~Fixture() { fs::remove_all(root); }
   Json apply(const std::string &operation, const Json &payload) {
     return store.apply({{"schema_version", 1},
@@ -503,6 +505,10 @@ void workflow_tests() {
   {
     Fixture sync;
     FakeWorkflowTransport transport;
+    fs::create_directories(sync.store.root/"observation-coverage");
+    atomic_json(sync.store.root/"observation-coverage"/"session.json",
+                {{"profile_id",sync.store.snapshot()["profile_id"]},
+                 {"start_ms",1000},{"end_ms",2500}});
     WorkflowConnector connector(sync.store,
                                 "00000000-0000-4000-8000-000000000100",
                                 transport);
@@ -510,6 +516,9 @@ void workflow_tests() {
     check(transport.uploads.size() == 1 &&
               transport.uploads.back()["snapshot"]["revision"] == 0,
           "connector uploads initial snapshot");
+    check(transport.uploads.back()["snapshot"]["observation_coverage"] ==
+              Json::array({{{"start_ms",1000},{"end_ms",2500}}}),
+          "connector includes persisted observer coverage without altering profile revision");
     connector.cycle();
     check(transport.uploads.size() == 1,
           "connector does not duplicate unchanged snapshots");
@@ -777,6 +786,83 @@ void workflow_tests() {
     stream << "tampered";
   }
   rejects([&] { f.apply("deploy", {{"bundle_id", b["id"]}}); }, "hash/size");
+}
+void recipe_workflow_tests() {
+  const auto config_path = fs::temp_directory_path() / ("recipe-config-" + unique_id());
+  auto config = read_json(HARNESS_OBSERVATION_CONFIG);
+  config["recovery_controller"] = {{"id", "so101"}};
+  atomic_json(config_path, config);
+  Fixture f(config_path);
+  fs::remove(config_path);
+  const auto legacy = f.bundle(true);
+  const auto job = f.apply("request_recipe", {{"failure_id", legacy["failure_id"]}});
+  check(job["status"] == "awaiting_recipe_validation" && !job.contains("requested_model"),
+        "recipe request must not invoke generation");
+  auto content = legacy["content"];
+  content.erase("demonstration");
+  content["kind"] = "recovery_action_library";
+  content["job_input_hash"] = job["input_hash"];
+  content["contract"]["retry_budget"] = 0;
+  content["contract"]["timeout_ms"] = 6000;
+  Json recipe = {{"schema_version", 1}, {"kind", "recovery_action_library"},
+      {"id", "fixture_recipe"}, {"version", "1"},
+      {"binding_hash", digest(f.binding)}, {"controller_id", "so101"},
+      {"rearm_predicate", "incident_cleared"}, {"stages", Json::array()},
+      {"handback", {{"readiness_predicate", "physical_ready"}, {"max_age_ms", 100},
+                    {"stability_ms", 100}, {"timeout_ms", 2000}}}};
+  for (const auto *action : {"pause_reobserve", "retreat_checkpoint", "reset_end_effector",
+                            "unload_disengage", "halt_until_operator"})
+    recipe["stages"].push_back({{"id", action}, {"action", action},
+        {"capability", "fixture_only"}, {"implementation_hash", std::string(64, 'a')},
+        {"parameters", Json::object()}, {"entry_predicate", "entry"},
+        {"completion_predicate", "complete"}, {"timeout_ms", 500}});
+  content["recovery"] = f.artifact("recovery_model", recipe);
+  Json report = {{"kind", "recovery_action_library_validation"}, {"passed", true},
+      {"validator", "fixture"}, {"binding_hash", digest(f.binding)},
+      {"job_input_hash", job["input_hash"]}, {"contract_hash", digest(content["contract"])},
+      {"critic_sha256", content["critic"]["sha256"]},
+      {"recovery_sha256", content["recovery"]["sha256"]},
+      {"evidence_sha256", job["evidence"]["sha256"]}};
+  const auto submit = [&] {
+    return f.apply("submit_bundle", {{"job_id", job["id"]}, {"bundle", content}});
+  };
+  content["validation"] = f.artifact("validation_report", report);
+  const auto before = f.store.snapshot();
+  auto valid = content;
+  content["contract"]["retry_budget"] = 1;
+  rejects(submit, "zero implicit retries");
+  content = valid;
+  content["contract"]["evidence_class"] = "another_proposition";
+  rejects(submit, "accepted failure proposition");
+  content = valid;
+  content.erase("kind");
+  rejects(submit, "workflow");
+  content = valid;
+  auto invalid = recipe;
+  invalid["stages"][0]["action"] = "invented_action";
+  content["recovery"] = f.artifact("recovery_model", invalid);
+  rejects(submit, "unknown recovery action");
+  content = valid;
+  report["evidence_sha256"] = std::string(64, '0');
+  content["validation"] = f.artifact("validation_report", report);
+  rejects(submit, "validation report");
+  check(f.store.snapshot() == before, "failed recipe submissions must roll back");
+  content = valid;
+  const auto bundle = submit();
+  check(bundle["status"] == "pending_approval" &&
+            !bundle["content"].contains("demonstration"), "recipe requires independent approval");
+  rejects(submit, "completed or superseded");
+  rejects([&] { f.apply("deploy", {{"bundle_id", bundle["id"]}}); }, "approved");
+  f.apply("approve_bundle", {{"bundle_id", bundle["id"]}, {"content_hash", bundle["content_hash"]}});
+  const auto deployment = f.apply("deploy", {{"bundle_id", bundle["id"]}});
+  check(deployment["status"] == "installed_not_enforcing", "recipe installation is not runtime activation");
+  check(Store(f.store.root).snapshot()["installed_deployment"] == deployment["id"],
+        "recipe deployment survives store reopen");
+  f.apply("deactivate", {{"reason", "fixture cleanup"}});
+  const auto stale = f.apply("request_recipe", {{"failure_id", legacy["failure_id"]}});
+  f.apply("set_guidance", {{"failure_id", legacy["failure_id"]}, {"guidance", "revised"}});
+  rejects([&] { f.apply("submit_bundle", {{"job_id", stale["id"]}, {"bundle", content}}); },
+          "superseded");
 }
 void event_tests() {
   const auto root =
@@ -1119,6 +1205,7 @@ int main() {
     incident_timing_tests();
     capture_context_tests();
     workflow_tests();
+    recipe_workflow_tests();
     handover_tests();
     authorization_tests();
     authorized_handover_test();

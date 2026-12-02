@@ -352,6 +352,7 @@ class Observer {
   std::unique_ptr<CriticAdapter> learned_critic_;
   bool physical_critic_=false;
   Ns physical_status_written_=-1;
+  Ns coverage_started_monotonic_=0, coverage_started_wall_=0;
   Json learned_context_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Context::SharedPtr context_;
@@ -376,6 +377,22 @@ class Observer {
   std::size_t raw_bytes_ = 0;
   Json published_revision_ = nullptr;
   std::ofstream journal_;
+
+  void publish_coverage() {
+    if (!store_ || !coverage_started_monotonic_) return;
+    try {
+      const auto directory=store_->root/"observation-coverage";
+      fs::create_directories(directory);
+      // Each observer owns its journal; simultaneous sessions never overwrite one another.
+      // Only persisted elapsed time counts, so a crashed observer cannot accrue uptime.
+      atomic_json(directory/(id_+".json"),
+                  {{"profile_id",store_->snapshot_shared()->at("profile_id")},
+                   {"start_ms",coverage_started_wall_/1000000},
+                   {"end_ms",(coverage_started_wall_+monotonic_ns()-coverage_started_monotonic_)/1000000}});
+    } catch (const std::exception &) {
+      // Optional uptime telemetry must not interrupt observation or deactivation.
+    }
+  }
 
   void event(const std::string &kind, Json value) {
     const auto receipt=dispatch_ros_.value_or(node_->now().nanoseconds());
@@ -654,6 +671,10 @@ class Observer {
     evidence_.state["receive_queue"]=inbox_.status();
     evidence_.state["receive_queue"]["processing_lag_s"]=
         dispatch_monotonic_?static_cast<double>(monotonic_ns()-*dispatch_monotonic_)/1e9:0.;
+    // Passive observers have no critic timer. Publish their actual authority
+    // state too, so the supervisor can safely adopt the first trained model.
+    if (runtime_) evidence_.state["runtime"] = runtime_->snapshot();
+    publish_coverage();
     atomic_json(session_ / "state.json", evidence_.state);
     require(fs::space(session_).available >= 250000000,
             "recording stopped: less than 250 MB free space");
@@ -828,6 +849,8 @@ public:
   }
   void run() {
     const auto started = monotonic_ns();
+    coverage_started_monotonic_=started;
+    coverage_started_wall_=wall_ns();
     std::string termination = "wall_timeout";
     evidence_.state["status"] = "observing";
     try {
@@ -886,6 +909,7 @@ public:
   void finish(const std::string &reason) {
     if (runtime_)
       runtime_->deactivate();
+    publish_coverage();
     evidence_.state.update(
         {{"status", reason == "error" ? "failed" : "stopped"},
          {"termination_reason", reason}});

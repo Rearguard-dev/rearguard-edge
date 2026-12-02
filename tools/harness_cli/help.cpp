@@ -122,6 +122,10 @@ Persistent workflow:
   rearguard workflow generation-request --store DIR --job ID --out DIR
       Example: rearguard workflow generation-request --store ./profiles/robot-1 \
                --job job-1 --out ./generation-request
+  rearguard workflow recipe-request --store DIR --job ID --out DIR
+      Export accepted evidence and the immutable request for recipe validation.
+  rearguard workflow recovery-capabilities --store DIR
+      Inspect installed recovery implementation hashes for the exact executable.
   rearguard workflow sync --store DIR --robot-id UUID [--credentials FILE]
                           [--backend-url URL] [--interval-ms 2000]
       Example: rearguard workflow sync --store ./profiles/robot-1 \

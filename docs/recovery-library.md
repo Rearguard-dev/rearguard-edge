@@ -31,11 +31,13 @@ The library executor overrides these hooks and refuses `resume()` until physical
 and client readiness have passed. Thus existing deployments retain their current
 behavior; the stronger protocol applies when using the library executor.
 
-The current store still uses the `recovery_model` artifact slot and legacy bundle
-submission lifecycle. A JSON recipe can occupy that content-addressed slot when
-used with the library executor. A separate recipe-authoring/submission lifecycle
-that avoids the legacy generation job is still required. This implementation
-does not migrate stored profiles or change server/frontend APIs.
+The store uses the `recovery_model` artifact slot for JSON recipes. The
+`request_recipe` operation creates an immutable request from an accepted failure
+with an explicit proposition. It bypasses generation and demonstration artifacts;
+`submit_bundle` compiles the recipe and verifies the validation report before
+the existing exact-hash approval and deployment lifecycle. See
+[the recipe workflow](../observation/WORKFLOW.md#submit-a-library-recipe-without-generation).
+The cloud command queue requires migration `0051_recovery_recipe_requests.sql`.
 
 ## Recipe compilation
 
@@ -177,7 +179,7 @@ Before enabling this library in the live ROS observer:
 2. Connect the packaged policy gate at the sole nominal output, including policy
    queue invalidation/reset and ownership of independently active tools. Bind
    implementation versions and resource claims to the approved configuration.
-3. Submit and review the exact recipe/model reference through the existing store
+3. Submit and review the exact recipe/model reference through the store
    approval flow. Executor selection is explicit; a refused library recipe never
    falls back to a legacy generated policy.
 4. Run ROS fault integration, simulation and physical commissioning. Validate

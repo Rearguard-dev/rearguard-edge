@@ -61,11 +61,12 @@ Json workflow(const Options &o) {
          {"operation", op},
          {"payload", read_json(o.need("--payload"))}});
   }
-  if (o.command == "generation-request") {
+  if (o.command == "generation-request" || o.command == "recipe-request") {
     o.allow("--store --job --out");
     const auto job = store.snapshot()["jobs"].at(o.need("--job"));
-    require(job["status"] == "awaiting_external_generator",
-            "generation job no longer pending");
+    const bool recipe = o.command == "recipe-request";
+    require(job["status"] == (recipe ? "awaiting_recipe_validation" : "awaiting_external_generator"),
+            "request no longer pending or has a different workflow kind");
     const auto artifact =
         store.verify_artifact(job["evidence"], "evidence_mcap");
     const auto out = o.path("--out");
@@ -73,7 +74,7 @@ Json workflow(const Options &o) {
     fs::copy_file(artifact, out / "evidence.mcap");
     atomic_json(out / "request.json", job);
     return {{"path", out.string()},
-            {"status", "ready_for_external_generator"},
+            {"status", recipe ? "ready_for_recipe_validation" : "ready_for_external_generator"},
             {"input_hash", job["input_hash"]},
             {"network_request_sent", false}};
   }
@@ -236,6 +237,8 @@ int command_main(const std::string &group, int argc, char **argv) {
                     {"export-window",
                      "--store DIR --session DIR --candidate ID"},
                     {"generation-request", "--store DIR --job ID --out DIR"},
+                    {"recipe-request", "--store DIR --job ID --out DIR"},
+                    {"recovery-capabilities", "--store DIR"},
                     {"sync", "--store DIR --robot-id UUID [--credentials FILE] "
                              "[--backend-url URL] [--interval-ms 2000]"},
                     {"sync-once", "--store DIR --robot-id UUID [--credentials FILE] "

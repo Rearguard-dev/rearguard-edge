@@ -87,11 +87,13 @@
     }
   },
   "flows": {
-    "reliability_review": {"description": "Explain independent critic evaluation, calibration, operating points, and existing recovery mappings. Read only.", "entry_step": "assessment", "steps": {"assessment": {"opening": "Summarize the published evaluation scope and measured results. Explicitly distinguish synthetic evidence, missing measurements, and recovery mappings from authorization. Never invent metrics or infer performance from incident counts.", "opening_artifacts": ["reliability_decisions", "reliability_calibration", "reliability_performance"], "actions": {"question": {"description": "Explain the latest measured evaluation and its limitations.", "handler": "get_reliability_report", "artifacts": ["reliability_decisions", "reliability_calibration", "reliability_performance"]}, "refresh_assessment": {"description": "Read the latest published assessment without starting training or changing the critic.", "suggested_reply": "Update assessment", "handler": "get_reliability_report", "artifacts": ["reliability_decisions", "reliability_calibration", "reliability_performance"]}}}}},
+    "reliability_review": {"description": "Explain independent critic evaluation, calibration, operating points, and existing recovery mappings. Read only.", "entry_step": "assessment", "steps": {"assessment": {"opening": "Summarize the published evaluation scope and measured results. Explicitly distinguish synthetic evidence, missing measurements, and recovery mappings from authorization. Never invent metrics or infer performance from incident counts.", "opening_artifacts": ["reliability_decisions", "reliability_calibration", "reliability_performance"], "actions": {"question": {"description": "Explain the latest measured evaluation and its limitations.", "handler": "get_reliability_report", "artifacts": ["reliability_decisions", "reliability_calibration", "reliability_performance"]}}}}},
     "harness_configuration": {
       "description": "Connect a robot, configure its task, and browse, add or edit failure/recovery propositions from the library.",
       "entry_step": "connect",
       "global_actions": {
+        "select_failures": {"description": "Confirm the complete failure token list. Value is a JSON array of objects containing either an existing id or a custom description.", "handler": "select_failures", "artifacts": ["proposition_library", "profile_propositions", "proposition_input_required", "harness_configuration", "missing_configuration_input"]},
+        "assign_recoveries": {"description": "Guide the user through assigning a standardized recovery action to each selected failure.", "handler": "guide_recovery_assignments", "artifacts": ["proposition_library", "profile_propositions"]},
         "browse_propositions": {"description": "Suggest library templates or list saved profile propositions.", "handler": "browse_propositions", "artifacts": ["proposition_library", "profile_propositions", "proposition_input_required"]},
         "add_proposition": {"description": "Add a library template by its exact ID. Value must be the template ID.", "handler": "add_proposition", "artifacts": ["proposition_library", "profile_propositions", "proposition_input_required"]},
         "update_proposition": {"description": "Edit a saved proposition. Value is JSON with id and only user-specified boundary, recovery, unknown_response, reentry, or context fields.", "handler": "update_proposition", "artifacts": ["proposition_library", "profile_propositions", "proposition_input_required"]},
@@ -152,18 +154,26 @@
           }
         },
         "failures": {
-          "opening": "Ask the user to choose one broad failure area from the contextual replies or describe a custom failure. Explain briefly that the conversation will narrow the area into a subtype and then show at most five specific failures at a time. Each selected failure is added as an editable draft requiring validation.",
+          "opening": "Ask the user to pick failures or type to find or add one. Choices stay as removable composer tokens until Done confirms the complete list. Then ask for any missing library recovery actions. Show the initial test failures first with an option to show all failures.",
           "opening_artifacts": ["proposition_library", "profile_propositions"],
           "actions": {
             "failure_description": {"description": "A failure or unsafe outcome was described.", "handler": "collect_failure", "artifacts": ["configuration_field", "proposition_library", "profile_propositions", "proposition_input_required"]},
-            "no_more_failures": { "description": "The failure list is complete.", "suggested_reply": "I’m done selecting failures", "next_step": "ready", "handler": "complete_harness_configuration", "artifacts": ["harness_configuration", "missing_configuration_input"] },
+            "no_more_failures": { "description": "The failure list is complete.", "suggested_reply": "Done", "next_step": "ready", "handler": "complete_harness_configuration", "artifacts": ["harness_configuration", "missing_configuration_input", "proposition_library", "profile_propositions"] },
             "needs_failure_help": {"description": "The user asks what failure details are needed.", "suggested_reply": "Help me choose", "handler": "browse_propositions", "artifacts": ["proposition_library", "profile_propositions", "proposition_input_required"]}
+          }
+        },
+        "recovery_actions": {
+          "opening": "Ask which library recovery action to assign to the next unassigned failure. The user can pick or type to find one of the five supported actions; the choice stays in the composer until Done confirms it. Never choose on the user’s behalf. After assigning the action, return to the failure picker while selection is open.",
+          "opening_artifacts": ["proposition_library", "profile_propositions"],
+          "actions": {
+            "question": {"description": "Explain the available recovery actions and show the next failure requiring an assignment.", "handler": "guide_recovery_assignments", "artifacts": ["proposition_library", "profile_propositions"]}
           }
         },
         "ready": {
           "opening": "Explain that configuration is complete and offer telemetry, failure, recovery, deployment, or enforcement review.",
           "opening_artifacts": [],
           "actions": {
+            "assign_recoveries": {"description": "Assign or review library recovery actions for the selected failures.", "suggested_reply": "Assign recovery actions", "handler": "guide_recovery_assignments", "artifacts": ["proposition_library", "profile_propositions"]},
             "question": { "description": "A question about the configured harness.", "handler": "get_harness_profile", "artifacts": ["harness_profile"] },
             "add_failure": {"description": "Add another failure to the setup.", "suggested_reply": "Add another failure", "next_step": "failures", "handler": "browse_propositions", "artifacts": ["proposition_library", "profile_propositions"]}
           }
@@ -236,7 +246,7 @@
       }
     },
     "incident_response": {
-      "description": "Capture and show synchronized incident evidence first, then attach it to a failure proposition, describe the specific occurrence, and collect recovery guidance before generation.",
+      "description": "Capture and show synchronized incident evidence, then save the selected failure condition for automatic client model learning.",
       "entry_step": "capture",
       "steps": {
         "capture": { "opening": "Capture an approximately fifteen-second incident window, then wait for synchronized evidence before asking the operator to classify it.", "opening_artifacts": [], "actions": {
@@ -254,8 +264,8 @@
           "incident_described": { "description": "Store the operator's description of this specific occurrence.", "next_step": "guidance", "handler": "capture_incident_description", "artifacts": ["incident_workflow"] }
         }},
         "attach": { "opening": "Ask the operator to attach the incident using the contextual pills for existing propositions. If none fits, they can describe a new proposition in their own words.", "opening_artifacts": [], "actions": {
-          "existing_proposition": { "description": "Attach this incident to an existing proposition. Value must be its exact ID.", "next_step": "describe", "handler": "select_incident_proposition", "artifacts": ["incident_workflow", "selection_not_found"] },
-          "new_proposition": { "description": "Create a new failure proposition category when the operator writes it in their own words before describing this specific occurrence.", "next_step": "describe", "handler": "create_incident_proposition", "artifacts": ["incident_workflow"] },
+          "existing_proposition": { "description": "Attach this incident to an existing proposition. Value must be its exact ID.", "next_step": "awaiting_acceptance", "handler": "select_incident_proposition", "artifacts": ["incident_workflow", "selection_not_found"] },
+          "new_proposition": { "description": "Create and attach a failure condition written by the operator, then save the incident without further questions.", "next_step": "awaiting_acceptance", "handler": "create_incident_proposition", "artifacts": ["incident_workflow"] },
           "reject_incident": { "description": "The operator rejects the reviewed evidence as a failure.", "suggested_reply": "No, this looks normal", "next_step": "complete", "handler": "reject_incident", "artifacts": ["workflow_command", "incident_workflow"] }
         }},
         "guidance": { "opening": "Ask what the robot should do to recover safely from this specific failure.", "opening_artifacts": [], "actions": {
@@ -286,7 +296,7 @@
         "automatic_recovery": { "opening": "Explain that a validated critic exceeded the proposition threshold and matched an exact proposition with a linked approved recovery; show the evidence and automatic-match details without requesting approval.", "opening_artifacts": [], "actions": {
           "question": { "description": "Ask about the automatic recovery match or its evidence.", "handler": "state_only", "artifacts": [] }
         }},
-        "complete": { "opening": "Explain that the reviewed incident was rejected and no failure or recovery change was made.", "opening_artifacts": [], "actions": {
+        "complete": { "opening": "If incident_recorded is true, confirm the incident and failure condition are stored and explain that automatic usage samples join reported failures to train and update the model. Otherwise explain that the reviewed window was rejected.", "opening_artifacts": [], "actions": {
           "question": { "description": "Ask about the completed incident review.", "handler": "state_only", "artifacts": [] }
         }}
       }
@@ -364,6 +374,7 @@
     "get_account_billing": { "description": "Show the authenticated user's preformatted billing summary without changing the harness workflow.", "handler": "get_account_billing", "artifacts": ["account_billing"] }
   },
   "handlers": {
+    "select_failures": {"kind": "capture", "description": "Save the complete user-selected failure list together, then request missing recovery actions.", "requires": ["domain.profile_id"]},
     "get_reliability_report": {"kind": "read", "description": "Read the authenticated profile’s model-bound independent evaluation. No thresholds, recoveries, deployments or training are changed.", "requires": ["authorization.user"]},
     "get_account_billing": { "kind": "read", "description": "Read only the authenticated account's plan, usage, balance, and billing management availability. Never explain or invent charges.", "requires": ["authorization.user"] },
     "browse_propositions": {"kind": "read", "description": "Suggest library templates or list saved profile propositions.", "requires": ["domain.profile_id"]},
@@ -391,6 +402,7 @@
     "show_connect_instructions": { "kind": "local", "description": "Return edge connection and pairing instructions.", "requires": [] },
     "claim_device_pairing": { "kind": "mutation", "description": "Claim a device using an eight-character pairing code.", "requires": ["input.pairing_code", "authorization.user"] },
     "check_setup_discovery": { "kind": "read", "description": "Read the latest ROS 2 setup scan and verify a captured sample.", "requires": ["domain.setup_discovery"] },
+    "guide_recovery_assignments": {"kind": "read", "description": "Show the next selected failure requiring a library recovery action, retaining existing assignments.", "requires": []},
     "complete_harness_configuration": { "kind": "mutation", "description": "Persist the collected profile configuration using a canonical accepted edge binding while retaining the scan-derived structural ID separately.", "requires": ["domain.profile_id", "collected.device_id", "collected.configuration_id", "collected.embodiment_id", "collected.environment", "collected.task", "domain.setup_discovery_ready"] },
     "get_harness_profile": { "kind": "read", "description": "Return the configured harness profile.", "requires": ["domain.profile_id"] },
     "list_recordings": { "kind": "read", "description": "List ready MCAP recordings for the profile.", "requires": ["domain.profile_id"] },
@@ -416,9 +428,9 @@
     "unavailable": { "kind": "input_gate", "description": "Report that a declared product capability is not implemented.", "requires": [] }
   },
   "artifacts": {
-    "reliability_decisions": {"label": "Decision levels & recovery mappings", "renderer": "reliability_decisions", "surface": "canvas"},
-    "reliability_calibration": {"label": "Calibration & operating point", "renderer": "reliability_calibration", "surface": "canvas"},
-    "reliability_performance": {"label": "Performance summary", "renderer": "reliability_performance", "surface": "canvas"},
+    "reliability_decisions": {"label": "harness failure propositions & recovery actions", "renderer": "reliability_decisions", "surface": "canvas"},
+    "reliability_calibration": {"label": "Downstream Training data pool", "renderer": "reliability_calibration", "surface": "canvas"},
+    "reliability_performance": {"label": "Reliability Overview", "renderer": "reliability_performance", "surface": "canvas"},
     "account_billing": { "label": "Billing", "renderer": "billing_card", "surface": "chat" },
     "proposition_library": {"label": "Suggested failure propositions", "renderer": "proposition_library", "surface": "chat"},
     "profile_propositions": {"label": "Your failure propositions", "renderer": "profile_propositions", "surface": "chat"},

@@ -101,6 +101,7 @@ jobs:
           tar -tzf "${artifact}" >"${package_listing}"
           grep -Fxq "${package_root}/bin/rearguard" "${package_listing}"
           grep -Fxq "${package_root}/bin/harness_critic" "${package_listing}"
+          grep -Fxq "${package_root}/include/harness/recovery_client.hpp" "${package_listing}"
           grep -Fxq "${package_root}/lib/libharness_kernel.so" "${package_listing}"
           grep -Fxq "${package_root}/lib/libthreshold_critic.so" "${package_listing}"
           grep -Fxq "${package_root}/lib/libstall_critic.so" "${package_listing}"
@@ -119,6 +120,19 @@ jobs:
           "${installed}/bin/rearguard" update --help
           test "$("${installed}/bin/rearguard" --version)" = "rearguard ${GITHUB_REF_NAME#v}"
           "${installed}/bin/rearguard" abi
+          "${installed}/bin/rearguard" workflow recipe-request --help
+          "${installed}/bin/rearguard" workflow recovery-capabilities --help
+          "${installed}/bin/rearguard" workflow init --config so101 --store "${RUNNER_TEMP}/recovery-contract-store"
+          "${installed}/bin/rearguard" workflow recovery-capabilities --store "${RUNNER_TEMP}/recovery-contract-store" > "${RUNNER_TEMP}/recovery-capabilities.json"
+          python3 - "${RUNNER_TEMP}/recovery-capabilities.json" <<'PY'
+          import json, sys
+          capabilities = json.load(open(sys.argv[1]))
+          required = {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1"}
+          assert set(capabilities["implementations"]) == required, "ROS recovery implementations missing from installed executable"
+          assert all(len(value) == 64 for value in capabilities["implementations"].values())
+          assert capabilities["workcell_qualified"] is False
+          assert capabilities["enforcement_authorized"] is False
+          PY
           critic_usage="${RUNNER_TEMP}/harness-critic-usage.txt"
           if "${installed}/bin/harness_critic" >"${critic_usage}" 2>&1; then
             echo "::error::harness_critic unexpectedly accepted an empty command"

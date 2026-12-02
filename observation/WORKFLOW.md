@@ -237,6 +237,55 @@ this step. `reject_candidate` accepts `candidate_id` and `reason`. The legacy
 `observe promote` command still belongs to the earlier session-only template
 demo; use `workflow apply --operation accept_failure` for this persistent flow.
 
+## Submit a library recipe without generation
+
+For the five supported library actions, accept the recorded failure with an
+explicit `proposition_id` first. Its configured action is an authoring choice;
+the recipe still requires exact workcell parameters and external validation.
+
+```bash
+# recipe-request.json contains {"failure_id":"f-REPLACE"}.
+"$CLI" workflow apply --store "$STORE" --operation request_recipe \
+  --payload recipe-request.json --actor operator --expected-revision REVISION
+"$CLI" workflow recipe-request --store "$STORE" --job job-REPLACE \
+  --out /tmp/recipe-validation
+"$CLI" workflow recovery-capabilities --store "$STORE"
+```
+
+The request is `awaiting_recipe_validation`. It contains the accepted evidence,
+proposition, guidance revision, exact binding and immutable `input_hash`; no
+external generator is queued. Use the installed executable's capability hashes
+when authoring the recipe, then validate the exact adapter/workcell integration.
+Export does not execute or qualify a recipe.
+
+Import the physical critic reference as `critic_model`, the JSON recipe as
+`recovery_model`, and the validation report as `validation_report`, using
+`workflow artifact` as below. Submit with `submit_bundle` and the request's
+`job_id`. The bundle contains `kind: recovery_action_library`, `job_input_hash`,
+`binding_hash`, a nonempty `generator` identifying the authoring tool/version,
+the three artifact references `critic`, `recovery`, `validation`, and `contract`.
+It has no `demonstration` field. The contract binds `evidence_class` to the
+accepted proposition, uses `retry_budget: 0` and `fallback: hold`, and includes
+the approved critic entry and exit gates. Recipe stages and handback must fit its
+timeout. Unknown actions and structural recipe errors fail submission.
+
+The validation report must contain `kind: recovery_action_library_validation`,
+`passed: true`, nonempty `validator`, `binding_hash`, `job_input_hash`,
+`evidence_sha256`, `critic_sha256`, `recovery_sha256`, and `contract_hash`, all
+matching the request and submitted artifacts. This checks provenance; the
+validator remains responsible for capability, simulation and physical evidence.
+Compile success does not establish workcell qualification.
+
+The resulting bundle is `pending_approval`. Use the exact-hash `approve_bundle`
+and `deploy` steps below. Installation remains `installed_not_enforcing` until
+the observer activates the approved critic, environment and executor and reports
+its runtime receipt. Changed guidance supersedes the request and bundle.
+`halt_until_operator` is terminal and never performs automatic handback.
+
+Cloud request queuing requires migration `0051_recovery_recipe_requests.sql`,
+the updated backend, and an edge advertising `recovery_recipe_v1`. Existing
+generated-policy requests retain the workflow below.
+
 ## Package MCAP + text for the external model
 
 Create a request payload:

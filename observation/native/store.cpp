@@ -1,5 +1,6 @@
 #include "store.hpp"
 #include "critic_features.hpp"
+#include "recovery_library.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
@@ -73,6 +74,7 @@ Json snapshot(Database &db) {
   auto value = Json::parse(q.text(0));
   value["capabilities"]["incident_click_v1"] = true;
   value["capabilities"]["capture_context_v1"] = true;
+  value["capabilities"]["recovery_recipe_v1"] = true;
   return value;
 }
 const std::map<std::string, std::string> artifacts = {
@@ -80,6 +82,14 @@ const std::map<std::string, std::string> artifacts = {
     {"critic", "critic_model"},
     {"recovery", "recovery_model"},
     {"validation", "validation_report"}};
+void verify_bundle_artifacts(const Store &store, const Json &bundle) {
+  for (const auto &[key, kind] : artifacts) {
+    if (key == "demonstration" &&
+        bundle.value("kind", "") == "recovery_action_library")
+      continue;
+    store.verify_artifact(bundle.at(key), kind);
+  }
+}
 void range(const Json &v, double lower, double upper, const std::string &name) {
   require(v.is_number() && std::isfinite(v.get<double>()) &&
               v.get<double>() >= lower && v.get<double>() <= upper,
@@ -1012,8 +1022,10 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
           entry["status"] = "superseded";
     return f;
   }
-  if (op == "request_demonstration") {
+  if (op == "request_demonstration" || op == "request_recipe") {
     auto &f = item("failures", "failure_id");
+    if (op == "request_recipe")
+      require(f.contains("proposition_id"), "recipe requires an accepted failure proposition");
     const auto &c = s["candidates"].at(f["candidate_id"].get<std::string>());
     verify_artifact(c["evidence"], "evidence_mcap");
     const auto id = "job-" + unique_id().substr(0, 16);
@@ -1026,25 +1038,32 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
               {"window", c["window"]},
               {"binding", s["binding"]},
               {"binding_hash", s["binding_hash"]},
-              {"requested_model",
-               required_text(p.at("requested_model"), "requested_model")},
-              {"status", "awaiting_external_generator"},
+              {"status", op == "request_recipe" ? "awaiting_recipe_validation"
+                                                   : "awaiting_external_generator"},
               {"requested_by", actor}};
+    if (op == "request_recipe")
+      j["kind"] = "recovery_recipe_request";
+    else
+      j["requested_model"] = required_text(p.at("requested_model"), "requested_model");
+    if (op == "request_recipe")
+      j["proposition_id"] = f["proposition_id"];
     j["input_hash"] = digest(j);
     return s["jobs"][id] = j;
   }
   if (op == "submit_bundle") {
     auto &job = item("jobs", "job_id");
     auto &f = s["failures"].at(job["failure_id"].get<std::string>());
-    require(job["status"] == "awaiting_external_generator" &&
+    const bool library = job.value("kind", "") == "recovery_recipe_request";
+    require(job["status"] == (library ? "awaiting_recipe_validation" : "awaiting_external_generator") &&
                 job["guidance_revision"] == f["guidance_revision"],
             "job is completed or superseded by new guidance");
     auto b = p.at("bundle");
     require(b.at("job_input_hash") == job["input_hash"] &&
                 b.at("binding_hash") == s["binding_hash"],
             "bundle input or binding hash mismatch");
-    for (const auto &[key, kind] : artifacts)
-      verify_artifact(b.at(key), kind);
+    require((b.value("kind", "") == "recovery_action_library") == library,
+            "bundle kind must match the requested workflow");
+    verify_bundle_artifacts(*this, b);
     const auto &c = b.at("contract");
     for (const auto *key :
          {"evidence_class", "entry_predicate", "completion_predicate",
@@ -1056,14 +1075,28 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     range(c.at("retry_budget"), 0, 10, "retry_budget");
     require(c["retry_budget"].is_number_integer(),
             "retry_budget must be integer");
+    if (library) {
+      require(!b.contains("demonstration"), "library bundles do not accept demonstrations");
+      require(c.at("fallback") == "hold", "library fallback must hold");
+      require(job.contains("proposition_id") &&
+                  c.at("evidence_class") == job.at("proposition_id"),
+              "library contract must bind the accepted failure proposition");
+      compile_recovery_recipe(read_json(verify_artifact(b.at("recovery"), "recovery_model")),
+                              s["binding"], c);
+    }
     const auto report =
         read_json(verify_artifact(b["validation"], "validation_report"));
     Json expected = {{"binding_hash", s["binding_hash"]},
                      {"job_input_hash", job["input_hash"]},
-                     {"demonstration_sha256", b["demonstration"]["sha256"]},
                      {"critic_sha256", b["critic"]["sha256"]},
                      {"recovery_sha256", b["recovery"]["sha256"]},
                      {"contract_hash", digest(c)}};
+    if (library) {
+      expected["kind"] = "recovery_action_library_validation";
+      expected["evidence_sha256"] = job.at("evidence").at("sha256");
+      verify_artifact(job.at("evidence"), "evidence_mcap");
+    } else
+      expected["demonstration_sha256"] = b.at("demonstration").at("sha256");
     require(report.value("passed", Json()) == Json(true),
             "validation report must pass");
     for (auto it = expected.begin(); it != expected.end(); ++it)
@@ -1082,7 +1115,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
                    {"content_hash", hash},
                    {"status", "pending_approval"},
                    {"submitted_by", actor}};
-    job["status"] = "demonstration_submitted";
+    job["status"] = library ? "recipe_submitted" : "demonstration_submitted";
     return s["bundles"][id] = record;
   }
   if (op == "approve_bundle" || op == "reject_bundle") {
@@ -1105,8 +1138,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     require(b["status"] == "approved" &&
                 f["guidance_revision"] == b["guidance_revision"],
             "only current approved bundles can be deployed");
-    for (const auto &[key, kind] : artifacts)
-      verify_artifact(b["content"].at(key), kind);
+    verify_bundle_artifacts(*this, b.at("content"));
     const auto id = "d-" + unique_id().substr(0, 16);
     Json d = {{"id", id},
               {"bundle_id", b["id"]},

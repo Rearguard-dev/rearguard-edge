@@ -343,6 +343,22 @@ WorkflowConnector::WorkflowConnector(Store store, std::string robot_id,
 
 Json WorkflowConnector::cycle(bool heartbeat) {
   auto snapshot = store_.snapshot();
+  const auto coverage=store_.root/"observation-coverage";
+  if (fs::is_directory(coverage)) {
+    auto intervals=Json::array();
+    for (const auto &entry:fs::directory_iterator(coverage)) {
+      if (!entry.is_regular_file() || entry.path().extension()!=".json") continue;
+      try {
+        auto interval=read_json(entry.path());
+        if (interval.value("profile_id","")==snapshot.value("profile_id","") &&
+            interval.at("start_ms").is_number_integer() && interval.at("end_ms").is_number_integer()) {
+          interval.erase("profile_id");
+          intervals.push_back(interval);
+        }
+      } catch (const std::exception &) {}
+    }
+    snapshot["observation_coverage"]=intervals;
+  }
   const auto physical=store_.root/"models"/"runtime.json";
   if(fs::is_regular_file(physical)) {
     try {snapshot["physical_critic"]=read_json(physical);} catch(const std::exception &) {}

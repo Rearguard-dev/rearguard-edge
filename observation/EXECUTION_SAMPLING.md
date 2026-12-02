@@ -2,8 +2,12 @@
 
 The native observer selects ordinary-operation windows; the existing supervised
 uploader exports and uploads them. There is no button or additional daemon.
-Samples are **unlabeled**, `training_eligible: false`, and never workflow failure
-candidates. Incident recording and enforcement behavior are unchanged.
+Samples carry acquisition metadata (`unlabeled`, `training_eligible: false`)
+and never become workflow failure candidates. Upload verification establishes
+recording integrity, not a nonfailure label. Training requires an explicit,
+proposition-tagged positive or negative point/interval review. Unreviewed times
+and unrelated decision levels remain unknown. Earlier automatic-negative
+admission is retired; existing assumed-negative datasets are rejected.
 
 ## Initial policy
 
@@ -98,8 +102,9 @@ store. A paired JSON manifest records session/window, selection reason, policy,
 binding/context, SHA256 and size. Operator-reported or accepted-failure overlap known before export rejects
 the sample. Unvalidated experimental critic alerts do not block selection or
 export: `unconfirmed_alert_overlaps` retains their detection metadata for review.
-These samples remain unlabeled and ineligible for training until reviewed. A later unreported/reported incident does not automatically rewrite
-an already uploaded sample's catalog metadata: all samples remain unlabeled.
+The learner does not assign negative labels from sampling or absence of alerts.
+Explicit operator reviews bind positive/negative intervals to the selected
+failure type; a random sample without such a review remains acquisition only.
 
 Upload uses the same authenticated immutable object grants, completion endpoint
 and asynchronous verification/catalog as incident evidence. Retries reuse the
@@ -114,9 +119,9 @@ export, rather than on every observation heartbeat.
 
 The existing generic recording catalog accepts `manifest.kind=execution_sample`;
 no database migration is required. Incident-specific automatic preview jobs and
-investigation/seed joins are not reused. Training admission/review, fixed-eval
-reservation, automatic labeling, cloud configuration and dedicated sampling UI
-are **not** added by this edge change. Review source samples before using them.
+investigation/seed joins are not reused. Migration 0052 restores reviewed-only
+learning admission after the historical 0048–0049 sampling experiment. Sampling
+ratios, collection budgets and immutable capture manifests stay unchanged.
 
 ## Visibility and verification
 
