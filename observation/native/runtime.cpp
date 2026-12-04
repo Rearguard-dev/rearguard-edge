@@ -1,8 +1,32 @@
 #include "runtime.hpp"
 #include <cmath>
 namespace harness::observation {
+Json installed_recovery_routes(const Json &snapshot) {
+  if (snapshot.contains("installed_deployments")) return snapshot.at("installed_deployments");
+  Json result = Json::object();
+  const auto installed = snapshot.value("installed_deployment", Json(nullptr));
+  if (!installed.is_null()) {
+    const auto &deployment = snapshot.at("deployments").at(installed.get<std::string>());
+    const auto id = snapshot.at("failures").at(deployment.at("failure_id").get<std::string>()).value("proposition_id", "");
+    result[id] = installed;
+  }
+  return result;
+}
+namespace {
+Json activation_key(const Json &snapshot, bool critic_ready, bool controller_ready) {
+  const auto installed = snapshot.at("installed_deployment");
+  if (installed.is_null()) return nullptr;
+  const auto &deployment = snapshot.at("deployments").at(installed.get<std::string>());
+  const auto id = snapshot.at("failures").at(deployment.at("failure_id").get<std::string>()).value("proposition_id", "");
+  const auto proposition = snapshot.value("propositions", Json::object()).value(id, Json::object());
+  return Json::array({installed, snapshot.value("proposition_modes", Json::object()).value(id, "legacy"),
+                     proposition.value("recovery", Json(nullptr)), critic_ready, controller_ready});
+}
+}
 void Runtime::validate_authorization(const Json &s) const {
-  require(!deployment_id_.is_null() && s.at("installed_deployment") == deployment_id_,
+  const auto installed = pinned_deployment_.is_null() ? s.at("installed_deployment") :
+      installed_recovery_routes(s).value(proposition_id_, Json(nullptr));
+  require(!deployment_id_.is_null() && installed == deployment_id_,
           "installed deployment changed; explicit reactivation required");
   const auto &d = s.at("deployments").at(deployment_id_.get<std::string>());
   const auto &b = s.at("bundles").at(d.at("bundle_id").get<std::string>());
@@ -31,10 +55,12 @@ Json Runtime::activate() {
                              "recovery controller adapters are required");
   }
   const auto s = store_.snapshot();
-  require(!s["installed_deployment"].is_null(),
+  automatic_activation_key_ = activation_key(s, critic_.ready(), controller_.ready());
+  const auto installed = pinned_deployment_.is_null() ? s.at("installed_deployment") : pinned_deployment_;
+  require(!installed.is_null(),
           "no approved deployment installed");
   const auto &d =
-      s["deployments"].at(s["installed_deployment"].get<std::string>());
+      s["deployments"].at(installed.get<std::string>());
   const auto &b = s["bundles"].at(d["bundle_id"].get<std::string>());
   require(b["status"] == "approved", "deployment not approved");
   deployment_id_ = d.at("id");
@@ -146,6 +172,8 @@ Json Runtime::fallback(const std::string &reason) {
   return result;
 }
 Json Runtime::deactivate() {
+  const auto current = store_.snapshot_shared();
+  automatic_activation_key_ = activation_key(*current, critic_.ready(), controller_.ready());
   if (status != "disabled" && status != "blocked") {
     auto result = fallback("runtime deactivated");
     if (status == "fault_unconfirmed_hold")
@@ -159,8 +187,32 @@ Json Runtime::deactivate() {
   return snapshot();
 }
 Json Runtime::step(const Observations &observations, double now, bool fresh) {
+  const auto current = store_.snapshot_shared();
+  const auto installed = pinned_deployment_.is_null() ? current->at("installed_deployment") : pinned_deployment_;
+  // New profiles explicitly choose a mode. Legacy deployments keep their
+  // existing behavior until a configured mode is delivered.
+  const auto modes = current->value("proposition_modes", Json::object());
+  if (status == "nominal" && !installed.is_null() && installed != deployment_id_) {
+    status = "blocked";
+    critic_.clear_authorization();
+  }
+  if (pinned_deployment_.is_null() && (status == "disabled" || status == "blocked") && !installed.is_null()) {
+    const auto key = activation_key(*current, critic_.ready(), controller_.ready());
+    if (key != automatic_activation_key_) {
+      automatic_activation_key_ = key;
+      if (key.at(1) == "online") {
+        try { activate(); }
+        catch (const std::exception &error) { return fallback(error.what()); }
+      }
+    }
+  }
   if (status != "nominal" && status != "recovering")
     return nullptr;
+  if (modes.value(proposition_id_, current->contains("proposition_modes") ? "shadow" : "online") != "online") {
+    last_match_ = false;
+    if (status == "recovering") return fallback("proposition switched to shadow");
+    return nullptr;
+  }
   auto event = [&](const char *kind) {
     auto result = snapshot();
     result["kind"] = kind;
@@ -245,6 +297,7 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
         detection->proposition_id == proposition_id_ &&
         detection->evidence_class ==
             contract_["evidence_class"].get<std::string>() &&
+        detection->confidence > 0.90 &&
         detection->confidence >= contract_["confidence_min"].get<double>();
     const bool rising = match && !last_match_;
     last_match_ = match;
@@ -270,5 +323,209 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
     return fallback(std::string("adapter error: ") + error.what());
   }
   return nullptr;
+}
+namespace {
+// Each route sees only the decision authorized for its exact deployment. Loading
+// another proposition must not replace this route's critic authorization.
+class DeploymentCritic final : public CriticAdapter {
+  CriticAdapter &source_;
+  std::string deployment_;
+public:
+  bool selected = false;
+  DeploymentCritic(CriticAdapter &source, std::string deployment)
+      : source_(source), deployment_(std::move(deployment)) {}
+  ~DeploymentCritic() override { clear_authorization(); }
+  bool ready() const override { return source_.ready(); }
+  bool load(const fs::path &path, const Json &binding, const Json &contract) override {
+    return source_.load(path, binding, contract);
+  }
+  void clear_authorization() override { source_.clear_deployment_authorization(deployment_); }
+  std::optional<Detection> current(const Observations &v) { return source_.evaluate_for_deployment(v, deployment_); }
+  std::optional<Detection> evaluate(const Observations &v) override { return evaluate_for_enforcement(v); }
+  std::optional<Detection> evaluate_for_enforcement(const Observations &v) override {
+    return selected ? current(v) : std::nullopt;
+  }
+  Json evaluate_exit(const Observations &v, const Json &gate) override { return source_.evaluate_exit(v, gate); }
+};
+}
+struct ProfileRuntime::Route {
+  Json identity;
+  DeploymentCritic critic;
+  std::unique_ptr<ControllerAdapter> controller;
+  Runtime runtime;
+  double threshold;
+  std::string evidence_class;
+  bool fired = false, pending = false;
+  Route(const Store &store, CriticAdapter &source, std::unique_ptr<ControllerAdapter> adapter,
+        const Json &id, const Json &contract, Json fingerprint)
+      : identity(std::move(fingerprint)), critic(source, id.get<std::string>()), controller(std::move(adapter)),
+        runtime(store, critic, *controller, id), threshold(contract.at("confidence_min")),
+        evidence_class(contract.at("evidence_class")) {}
+  std::optional<Detection> judge(const Observations &observations, const std::string &proposition, bool fresh) {
+    const auto detection = critic.current(observations);
+    const bool known = fresh && detection && detection->deployment_validated && detection->source == "trained_critic" &&
+      detection->deployment_id == identity.at(0).get<std::string>() && detection->proposition_id == proposition &&
+      detection->evidence_class == evidence_class && std::isfinite(detection->confidence) &&
+      detection->confidence >= 0 && detection->confidence <= 1;
+    const bool match = known && detection->confidence > .90 && detection->confidence >= threshold;
+    if (!match) pending = false;
+    else if (!fired) pending = true;
+    // Missing/stale evidence cancels dispatch but cannot rearm a fired episode.
+    if (known && !match) fired = false;
+    return match ? detection : std::nullopt;
+  }
+};
+ProfileRuntime::ProfileRuntime(const Store &store, CriticAdapter &critic,
+    std::function<std::unique_ptr<ControllerAdapter>()> factory)
+    : store_(store), critic_(critic), controller_factory_(std::move(factory)) {}
+ProfileRuntime::~ProfileRuntime() = default;
+void ProfileRuntime::reconcile() {
+  const auto current = store_.snapshot_shared();
+  const auto &s = *current;
+  const auto installed = installed_recovery_routes(s);
+  const auto modes = s.value("proposition_modes", Json::object());
+  Json identities = Json::object();
+  for (const auto &[id, deployment] : installed.items()) {
+    const auto proposition = s.at("propositions").value(id, Json::object());
+    const auto &d = s.at("deployments").at(deployment.get<std::string>());
+    const auto &bundle = s.at("bundles").at(d.at("bundle_id").get<std::string>());
+    const auto &failure = s.at("failures").at(d.at("failure_id").get<std::string>());
+    identities[id] = Json::array({deployment, modes.value(id, s.contains("proposition_modes") ? "shadow" : "online"),
+      proposition.value("recovery", Json(nullptr)), bundle.at("status"), failure.at("guidance_revision"), critic_.ready()});
+  }
+  if (identities == configured_ && (errors_.empty() || monotonic_ns() < retry_after_ns_)) return;
+  // Never replace an executor while it owns commands or retains a fallback hold.
+  if (!active_.empty()) return;
+  for (auto it = routes_.begin(); it != routes_.end();) {
+    if (!identities.contains(it->first) || it->second->identity != identities.at(it->first)) {
+      it->second->runtime.deactivate();
+      it = routes_.erase(it);
+    } else ++it;
+  }
+  ++configuration_generation_;
+  retry_after_ns_ = monotonic_ns() + 1000000000LL;
+  errors_ = Json::object();
+  for (const auto &[id, identity] : identities.items()) {
+    if (identity.at(1) != "online" || routes_.contains(id)) continue;
+    try {
+      const auto &deployment = installed.at(id);
+      const auto &d = s.at("deployments").at(deployment.get<std::string>());
+      const auto &bundle = s.at("bundles").at(d.at("bundle_id").get<std::string>());
+      auto controller = controller_factory_();
+      require(controller != nullptr, "recovery controller factory returned no adapter");
+      auto route = std::make_unique<Route>(store_, critic_, std::move(controller), deployment,
+                                          bundle.at("content").at("contract"), identity);
+      route->runtime.activate();
+      routes_[id] = std::move(route);
+    } catch (const std::exception &error) { errors_[id] = error.what(); }
+  }
+  configured_ = identities;
+}
+Json ProfileRuntime::activate() {
+  require(active_.empty(), "retained recovery authority must be resolved before activation");
+  manually_disabled_ = false;
+  for (auto &[id, route] : routes_) { (void)id; route->runtime.deactivate(); }
+  routes_.clear();
+  configured_ = nullptr;
+  reconcile();
+  status = routes_.empty() ? "blocked" : "nominal";
+  return snapshot();
+}
+Json ProfileRuntime::snapshot() const {
+  Json routes = Json::object();
+  for (const auto &[id, route] : routes_) {
+    routes[id] = route->runtime.snapshot();
+    routes[id]["pending"] = route->pending;
+    routes[id]["entry_probability_min_exclusive"] = 0.90;
+  }
+  Json result = {{"status", status}, {"profile_revision", store_.snapshot_shared()->at("revision")},
+    {"routes", routes}, {"route_errors", errors_}, {"active_proposition_id", active_.empty() ? Json(nullptr) : Json(active_)},
+    {"authority_retained", false}, {"routing", "highest_probability_then_proposition_id"}};
+  if (!active_.empty() && routes_.contains(active_)) {
+    const auto active = routes_.at(active_)->runtime.snapshot();
+    for (const auto *key : {"authority_retained", "deployment_id", "proposition_id", "recovery", "recovery_episode_id", "enforcement_event_id", "recovery_attempt"})
+      result[key] = active.at(key);
+  }
+  return result;
+}
+Json ProfileRuntime::fallback(const std::string &reason) {
+  if (!active_.empty()) {
+    const auto result = routes_.at(active_)->runtime.fallback(reason);
+    status = routes_.at(active_)->runtime.status;
+    return result;
+  }
+  status = "blocked";
+  auto result = snapshot(); result.update({{"kind", "blocked"}, {"reason", reason}}); return result;
+}
+Json ProfileRuntime::deactivate() {
+  manually_disabled_ = true;
+  Json result = nullptr;
+  for (auto &[id, route] : routes_) {
+    const auto stopped = route->runtime.deactivate();
+    if (id == active_) result = stopped;
+  }
+  if (!active_.empty() && routes_.at(active_)->runtime.status == "fault_unconfirmed_hold") {
+    status = "fault_unconfirmed_hold";
+    return result;
+  }
+  if (!active_.empty() && routes_.at(active_)->runtime.snapshot().at("authority_retained") == true) {
+    status = "held";
+    return snapshot();
+  }
+  active_.clear(); status = "disabled";
+  return snapshot();
+}
+Json ProfileRuntime::step_impl(const Observations &observations, double now, bool fresh) {
+  if (manually_disabled_) return nullptr;
+  const auto previous_generation = configuration_generation_;
+  try { reconcile(); }
+  catch (const std::exception &error) { return fallback(std::string("route configuration: ") + error.what()); }
+  if (configuration_generation_ != previous_generation) {
+    status = routes_.empty() ? "blocked" : "nominal";
+    auto result = snapshot(); result["kind"] = "recovery_routes_updated";
+    // Preparation can perform bounded adapter setup. Enforce only after the
+    // observer supplies a fresh tick following that setup, never an old frame.
+    return result;
+  }
+  if (!active_.empty()) {
+    auto &active = *routes_.at(active_);
+    // Other matches remain pending only while their current evidence is valid.
+    for (auto &[id, route] : routes_) {
+      if (id == active_) continue;
+      route->judge(observations, id, fresh);
+    }
+    const auto result = active.runtime.step(observations, now, fresh);
+    status = active.runtime.status;
+    if (status == "nominal") active_.clear();
+    return result;
+  }
+  if (!fresh || !std::isfinite(now)) return fallback("observations or clock stale");
+  std::string selected;
+  double highest = -1;
+  for (auto &[id, route] : routes_) {
+    route->critic.selected = false;
+    const auto d = route->judge(observations, id, fresh);
+    // Observe every preloaded executor so readiness/rearm evidence stays current.
+    route->controller->observe(observations, now);
+    if (route->pending && route->controller->can_begin() && d && d->confidence > highest) {
+      selected = id; highest = d->confidence;
+    }
+  }
+  status = routes_.empty() ? "blocked" : "nominal";
+  Json transition = nullptr;
+  for (auto &[id, route] : routes_) {
+    route->critic.selected = id == selected;
+    const auto result = route->runtime.step(observations, now, fresh);
+    if (id == selected && !result.is_null()) transition = result;
+    if (route->runtime.snapshot().at("authority_retained") == true) {
+      route->pending = false; route->fired = true; active_ = id; status = route->runtime.status;
+      break;
+    }
+  }
+  return transition;
+}
+Json ProfileRuntime::step(const Observations &observations, double now, bool fresh) {
+  try { return step_impl(observations, now, fresh); }
+  catch (const std::exception &error) { return fallback(std::string("routing adapter error: ") + error.what()); }
 }
 } // namespace harness::observation

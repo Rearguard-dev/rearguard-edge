@@ -48,6 +48,12 @@ MoveIt/Nav2 message packages does not start a planning server or qualify a drive
 
 ## Policy command gate
 
+The SO101 Modal runner and serial-driver arbiter have an opt-in implementation
+of this boundary. See the [SO101 setup and receipt checks](../../robot/hardware/so101_ros2/README.md#recovery-handback-client).
+The hardware workspace and policy scripts must be updated separately from the
+edge binary. The arbiter enforces its advertised serial ownership and supplies
+hold; it does not supply task readiness or motion-action qualification.
+
 [recovery_client.hpp](../include/harness/recovery_client.hpp) provides the policy
 side gate, included in the release's public headers. Embed it at the sole nominal
 command output, after any policy action queue. Every in-flight policy result
@@ -202,3 +208,60 @@ checks passed 22 tests plus two subtests; the isolated PostgreSQL migration test
 passed. Local installation verified the policy gate header and action catalog.
 The updated ROS release workflow was parsed but not executed here. No release,
 hosted migration, edge receipt or physical commissioning result is claimed.
+
+## Online and shadow propositions
+
+Profile configuration stores `execution_mode: online | shadow` on each failure
+and recovery pair. Setup offers the choice alongside recovery assignment; the
+configured pairs list allows later changes. New pairs default to shadow.
+Migration 0055 installs these choices as `proposition_modes` through the existing
+revisioned edge queue, after the device advertises the capability. Saved changes
+take effect when the edge applies and acknowledges them, including offline edits
+that arrive on reconnect.
+
+Online automatically activates every installed, approved recovery route. The
+canonical `installed_deployments` snapshot maps each proposition ID to its exact
+deployment. Installing another proposition preserves existing routes; redeploying
+a proposition replaces only that route and atomically attaches the approved
+bundle. `installed_deployment` remains the latest-installation alias for older
+readers. Legacy snapshots resolve their existing installation into one route.
+
+The physical critic retains authorization per deployment and exposes the current
+judgment for each proposition independently. `ProfileRuntime` preloads a separate
+executor for every online route, then dispatches on fresh critic ticks when the
+probability is **strictly greater than 0.90** and meets the approved contract's
+threshold if stricter. Exactly 0.90, missing/stale evidence, nonfinite values and
+unvalidated or mismatched deployments cannot trigger recovery. Incident review
+and MCAP export never gate execution. The existing model, binding, approval,
+readiness, authority, timeout and exit checks still apply. A configured action
+alone does not supply a trained detector or executable recovery bundle.
+
+Simultaneous eligible propositions are ordered by highest current probability,
+then proposition ID for ties. One executor owns robot commands at a time.
+Remaining matches wait while they stay valid, and are reconsidered after verified
+handback. Cleared or stale matches expire. Persistent positives fire once until
+a valid below-threshold judgment rearms that proposition; unknown evidence cannot
+rearm a completed episode. A held/faulted recovery prevents dispatch to another
+route. This is serialized robot command ownership, with all propositions monitored
+and all online executors installed concurrently.
+
+Preparation and artifact verification run when routes change, before dispatch;
+the next fresh observer tick supplies the decision after setup. Transient route
+setup failures retry at most once per second without disabling healthy routes.
+The ROS observer is the non-realtime worker used by the existing integration;
+this does not claim hard realtime controller-loop scheduling or a measured
+worst-case latency. Physical commissioning and ROS integration validation remain
+required before live operation.
+
+Shadow continues detection, evidence capture, incident synchronization and later
+false-positive correction without initiating recovery or acquiring authority.
+Switching a running recovery to shadow holds through the existing fallback path;
+it does not return control to the policy. Manual profile-runtime deactivation
+stays disabled until explicit reactivation. A confirmed or unconfirmed hold remains
+visible as retained authority. Legacy deployments without authored mode settings
+resolve as online; configured propositions without a mode resolve to shadow when
+migration 0055 delivers the saved choices.
+
+Detection records retain the mode at capture time. Later verification and
+false-positive correction remain retrospective and feed the existing client
+training, evaluation and deployment process independently of execution mode.

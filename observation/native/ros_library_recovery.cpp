@@ -56,7 +56,7 @@ class RosWorkcellChannel final : public RecoveryWorkcellChannel {
   }
 public:
   explicit RosWorkcellChannel(const std::shared_ptr<rclcpp::Context> &context)
-      : node_(std::make_shared<rclcpp::Node>("rearguard_recovery_environment", rclcpp::NodeOptions().context(context))),
+      : node_(std::make_shared<rclcpp::Node>("rearguard_recovery_environment_" + unique_id().substr(0, 8), rclcpp::NodeOptions().context(context))),
         executor_(executor_options(context)) {
     executor_.add_node(node_);
     worker_ = std::thread([this] { executor_.spin(); });

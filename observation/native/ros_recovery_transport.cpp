@@ -84,7 +84,7 @@ struct RosRecoveryActionTransport::Impl {
   std::map<std::string, std::shared_ptr<Pending>> pending;
   mutable std::mutex mutex;
   explicit Impl(const std::shared_ptr<rclcpp::Context> &context, bool sim)
-      : node(std::make_shared<rclcpp::Node>("rearguard_recovery_actions",
+      : node(std::make_shared<rclcpp::Node>("rearguard_recovery_actions_" + unique_id().substr(0, 8),
              rclcpp::NodeOptions().context(context).parameter_overrides({rclcpp::Parameter("use_sim_time", sim)}))),
         executor([&] { rclcpp::ExecutorOptions o; o.context = context; return o; }()) {}
   ~Impl() {

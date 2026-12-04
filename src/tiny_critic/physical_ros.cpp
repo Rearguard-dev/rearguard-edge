@@ -30,7 +30,7 @@ Ns physical_stamp(const builtin_interfaces::msg::Time &stamp) {
 class PhysicalAdapter final:public observation::CriticAdapter {
   PhysicalModel model_;
   Json binding_,selection_,latest_={{"status","warming_up"}};
-  Json approval_;
+  Json approvals_ = Json::object();
   fs::path bundle_;
   std::map<std::string,Json> topics_;
   std::map<std::string,Ns> processed_;
@@ -54,9 +54,11 @@ public:
     }
   }
   bool ready() const override{return true;}
-  void clear_authorization() override { approval_ = nullptr; }
+  void clear_authorization() override { approvals_ = Json::object(); }
+  void clear_deployment_authorization(const std::string &id) override { approvals_.erase(id); }
   bool load(const fs::path &path,const Json &binding,const Json &contract) override {
-    approval_ = nullptr;
+    const auto deployment = contract.at("runtime_activation").at("deployment_id").get<std::string>();
+    approvals_.erase(deployment);
     try {
       require(binding == binding_, "physical approval binding changed");
       for (const auto &file : selection_.at("files")) {
@@ -64,30 +66,45 @@ public:
         require(name.find('/') == std::string::npos && name.find('\\') == std::string::npos &&
                 observation::file_hash(bundle_/name) == file.at("sha256").get<std::string>(), "physical model files changed before activation");
       }
-      approval_ = authorize_physical_critic(observation::read_json(path), selection_, model_.manifest(), binding,
+      approvals_[deployment] = authorize_physical_critic(observation::read_json(path), selection_, model_.manifest(), binding,
                                           contract, observation::file_hash(bundle_/"manifest.json"));
       return true;
     } catch (...) { return false; }
   }
-  std::optional<observation::Detection> evaluate_for_enforcement(const observation::Observations &observations) override {
-    if (!approval_.is_object() || latest_.value("status", "") != "valid" || latest_.value<Ns>("epoch", -1) != observations.epoch) return std::nullopt;
-    const auto id = approval_.at("proposition_id").get<std::string>();
+  std::optional<observation::Detection> evaluate_for_deployment(const observation::Observations &observations, const std::string &deployment) override {
+    if (!approvals_.contains(deployment) || latest_.value("status", "") != "valid" || latest_.value<Ns>("epoch", -1) != observations.epoch) return std::nullopt;
+    const auto &approval = approvals_.at(deployment);
+    const auto id = approval.at("proposition_id").get<std::string>();
     const auto stamp = latest_.value<Ns>("t_ns", -1);
     const auto max_age = static_cast<Ns>(model_.manifest().at("preprocessing").at("max_age_s").get<double>() * 1e9);
     if (stamp < 0 || stamp > observations.receipt_ros_ns || observations.receipt_ros_ns - stamp > max_age || !latest_.at("scores").contains(id)) return std::nullopt;
     const auto &score = latest_.at("scores").at(id);
     if (!score.value("valid", false) || !score.at("score").is_number()) return std::nullopt;
     observation::Detection result{selection_.at("model_id"), id, score.at("score"), 10, 5,
-      "trained_critic", approval_.at("deployment_id"), true};
+      "trained_critic", deployment, true};
     result.proposition_id = id; return result;
   }
+  std::optional<observation::Detection> evaluate_for_enforcement(const observation::Observations &observations) override {
+    std::optional<observation::Detection> best;
+    for (const auto &[id, approval] : approvals_.items()) {
+      (void)approval;
+      const auto current = evaluate_for_deployment(observations, id);
+      if (current && (!best || current->confidence > best->confidence)) best = current;
+    }
+    return best;
+  }
   Json evaluate_exit(const observation::Observations &observations, const Json &gate) override {
-    const auto current = evaluate_for_enforcement(observations);
-    if (!current || gate.value("kind", "") != "proposition_clear" || gate.value("proposition_id", "") != current->proposition_id) return nullptr;
-    return {{"kind", "recovery_exit"}, {"query_id", gate.at("query_id")}, {"recovery_id", gate.at("recovery_id")},
-      {"deployment_id", approval_.at("deployment_id")}, {"deployment_validated", true}, {"observable", true},
-      {"epoch", observations.epoch}, {"t_ns", latest_.at("t_ns")}, {"score", 1.0-current->confidence},
-      {"score_kind", "uncalibrated_proposition_clear"}};
+    if (gate.value("kind", "") != "proposition_clear") return nullptr;
+    for (const auto &[deployment, approval] : approvals_.items()) {
+      if (approval.at("proposition_id") != gate.value("proposition_id", "")) continue;
+      const auto current = evaluate_for_deployment(observations, deployment);
+      if (!current) return nullptr;
+      return {{"kind", "recovery_exit"}, {"query_id", gate.at("query_id")}, {"recovery_id", gate.at("recovery_id")},
+        {"deployment_id", deployment}, {"deployment_validated", true}, {"observable", true},
+        {"epoch", observations.epoch}, {"t_ns", latest_.at("t_ns")}, {"score", 1.0-current->confidence},
+        {"score_kind", "uncalibrated_proposition_clear"}};
+    }
+    return nullptr;
   }
   Json telemetry() const override{return latest_;}
   std::optional<observation::Detection> evaluate(const observation::Observations &observations) override {
@@ -156,7 +173,7 @@ public:
     }
     latest_.update({{"inference_submissions",inference_submissions_},{"has_recent_input",recent},{"model_id",selection_.at("model_id")},{"profile_id",selection_.at("profile_id")},
       {"binding_hash",selection_.at("binding_hash")},{"source","experimental_critic"},{"mode","shadow"},{"calibrated",false},
-      {"enforcement_authorized",approval_.is_object()}, {"enforcement_deployment_id",approval_.is_object()?approval_.at("deployment_id"):Json(nullptr)}});
+      {"enforcement_authorized",!approvals_.empty()}, {"enforcement_deployments",approvals_}});
     if(latest_.value("status","")!="valid")return std::nullopt;
     const Ns result_time=latest_.at("t_ns");if(result_time==last_result_)return std::nullopt;last_result_=result_time;
     for(const auto &[id,score]:latest_.at("scores").items()) {

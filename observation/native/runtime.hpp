@@ -3,6 +3,8 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <functional>
+#include <map>
 #include "../../src/tiny_critic/exit_gate.hpp"
 namespace harness::observation {
 struct Detection {
@@ -56,6 +58,11 @@ struct CriticAdapter {
   // Monitoring may consume an edge-triggered incident notification. Enforcement
   // reads the same current judgment without consuming another incident edge.
   virtual std::optional<Detection> evaluate_for_enforcement(const Observations &v) { return evaluate(v); }
+  virtual std::optional<Detection> evaluate_for_deployment(const Observations &v, const std::string &id) {
+    const auto detection = evaluate_for_enforcement(v);
+    return detection && detection->deployment_id == id ? detection : std::nullopt;
+  }
+  virtual void clear_deployment_authorization(const std::string &) { clear_authorization(); }
   virtual Json telemetry() const { return nullptr; }
   virtual Json evaluate_exit(const Observations &, const Json &) { return nullptr; }
   virtual void clear_authorization() {}
@@ -105,6 +112,8 @@ class Runtime {
   CriticAdapter &critic_;
   ControllerAdapter &controller_;
   Json deployment_id_ = nullptr, contract_;
+  Json pinned_deployment_ = nullptr;
+  Json automatic_activation_key_ = nullptr;
   Json failure_id_ = nullptr;
   std::string deployment_content_hash_, enforcement_event_id_;
   Ns enforcement_started_wall_ns_ = 0;
@@ -124,13 +133,39 @@ class Runtime {
 public:
   std::string status = "disabled";
   Runtime(const Store &store, CriticAdapter &critic,
-          ControllerAdapter &controller)
-      : store_(store), critic_(critic), controller_(controller) {}
+          ControllerAdapter &controller, Json deployment = nullptr)
+      : store_(store), critic_(critic), controller_(controller), pinned_deployment_(std::move(deployment)) {}
   Json activate();
   Json snapshot() const;
   Json fallback(const std::string &reason);
   Json deactivate();
   Json step(const Observations &observations, double monotonic_s,
             bool fresh = true);
+};
+// Canonical route table; the singular field remains a legacy snapshot alias.
+Json installed_recovery_routes(const Json &snapshot);
+
+class ProfileRuntime {
+  struct Route;
+  const Store &store_;
+  CriticAdapter &critic_;
+  std::function<std::unique_ptr<ControllerAdapter>()> controller_factory_;
+  std::map<std::string, std::unique_ptr<Route>> routes_;
+  Json configured_ = nullptr, errors_ = Json::object();
+  std::string active_;
+  bool manually_disabled_ = false;
+  Ns retry_after_ns_ = 0;
+  std::uint64_t configuration_generation_ = 0;
+  void reconcile();
+  Json step_impl(const Observations &, double, bool);
+public:
+  std::string status = "disabled";
+  ProfileRuntime(const Store &, CriticAdapter &, std::function<std::unique_ptr<ControllerAdapter>()>);
+  ~ProfileRuntime();
+  Json activate();
+  Json deactivate();
+  Json fallback(const std::string &);
+  Json snapshot() const;
+  Json step(const Observations &, double, bool fresh = true);
 };
 } // namespace harness::observation

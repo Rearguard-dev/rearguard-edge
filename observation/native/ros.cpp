@@ -338,6 +338,33 @@ std::pair<bool, Json> validate(const Json &topic, const Json &config,
               m.data.size() == static_cast<std::size_t>(m.height) * m.step,
           stamp(m.header.stamp)};
 }
+// Each preloaded route owns its executor state. ProfileRuntime alone arbitrates
+// acquisition, so independent recipes never publish competing robot commands.
+class RosRecoveryRoute final : public ControllerAdapter {
+  RosControllerAuthority authority_;
+  std::unique_ptr<ControllerAdapter> executor_;
+  SwitchingRecoveryController controller_;
+  static std::unique_ptr<ControllerAdapter> executor(const std::shared_ptr<rclcpp::Context> &context) {
+#ifdef HARNESS_WITH_RECOVERY_ROS
+    return make_ros_recovery_executor(context);
+#else
+    return std::make_unique<RosTrajectoryRecovery>(context);
+#endif
+  }
+public:
+  explicit RosRecoveryRoute(const std::shared_ptr<rclcpp::Context> &context)
+      : authority_(context), executor_(executor(context)), controller_(authority_, *executor_) {}
+  bool ready() const override { return controller_.ready(); }
+  bool prepare(const fs::path &path, const Json &binding, const Json &contract) override { return controller_.prepare(path, binding, contract); }
+  bool begin() override { return controller_.begin(); }
+  bool can_begin() const override { return controller_.can_begin(); }
+  std::string poll() override { return controller_.poll(); }
+  bool resume() override { return controller_.resume(); }
+  bool hold(const std::string &reason) override { return controller_.hold(reason); }
+  void observe(const Observations &v, double now) override { controller_.observe(v, now); }
+  Handback prepare_handback(const Json &v) override { return controller_.prepare_handback(v); }
+  Json telemetry() const override { return controller_.telemetry(); }
+};
 class Observer {
   Options options_;
   fs::path session_;
@@ -356,10 +383,7 @@ class Observer {
   Json learned_context_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Context::SharedPtr context_;
-  std::unique_ptr<RosControllerAuthority> authority_;
-  std::unique_ptr<ControllerAdapter> recovery_executor_;
-  std::unique_ptr<SwitchingRecoveryController> controller_;
-  std::unique_ptr<Runtime> runtime_;
+  std::unique_ptr<ProfileRuntime> runtime_;
   std::unique_ptr<Recording> writer_;
   std::unique_ptr<ExecutionSampler> sampler_;
   rclcpp::Publisher<String>::SharedPtr events_, replies_, profiles_;
@@ -495,7 +519,10 @@ class Observer {
     auto canonical_detection = detection;
     canonical_detection["before_s"] = 10.0;
     canonical_detection["after_s"] = 5.0;
-    const auto capture_context = freeze_capture_context(*store_->snapshot_shared());
+    const auto profile = store_->snapshot_shared();
+    const auto id = detection.value("proposition_id", detection.value("evidence_class", ""));
+    canonical_detection["execution_mode"] = profile->value("proposition_modes", Json::object()).value(id, profile->contains("proposition_modes") ? "shadow" : "online");
+    const auto capture_context = freeze_capture_context(*profile);
     auto &w = evidence_.capture(10.0, 5.0, detection.at("evidence_class"));
     w["capture_context"] = capture_context;
     w.update({{"trigger", "critic_candidate"}, {"detection", canonical_detection}});
@@ -770,15 +797,8 @@ public:
     node_ = std::make_shared<rclcpp::Node>(
         "rearguard_observer_" + id_.substr(0, 8), node_options);
     if (store_) {
-      authority_ = std::make_unique<RosControllerAuthority>(context_);
-#ifdef HARNESS_WITH_RECOVERY_ROS
-      recovery_executor_ = make_ros_recovery_executor(context_);
-#else
-      recovery_executor_ = std::make_unique<RosTrajectoryRecovery>(context_);
-#endif
-      controller_ = std::make_unique<SwitchingRecoveryController>(
-          *authority_, *recovery_executor_);
-      runtime_ = std::make_unique<Runtime>(*store_, learned_critic_ ? *learned_critic_ : runtime_critic_, *controller_);
+      runtime_ = std::make_unique<ProfileRuntime>(*store_, learned_critic_ ? *learned_critic_ : runtime_critic_,
+        [context = context_]() { return std::make_unique<RosRecoveryRoute>(context); });
     }
     const auto *rmw = std::getenv("RMW_IMPLEMENTATION");
     Json meta = {{"schema_version", 1},

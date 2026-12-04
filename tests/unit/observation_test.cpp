@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <set>
 
 using namespace harness::observation;
 namespace {
@@ -81,16 +82,17 @@ struct Fixture {
                                 {"artifact", artifact("evidence_mcap")}});
     return c;
   }
-  Json bundle(bool with_proposition = false) {
+  Json bundle(bool with_proposition = false, const std::string &proposition = "target_moved", double threshold = .7) {
     const auto c = candidate();
     Json acceptance = {{"candidate_id", c["id"]}, {"description", "failed grasp"},
                        {"guidance", "hold and reacquire"}};
     if (with_proposition) {
-      apply("add_proposition", {{"proposition_id", "target_moved"},
+      if (!store.snapshot().at("propositions").contains(proposition))
+        apply("add_proposition", {{"proposition_id", proposition},
           {"description", "Target moved"},
           {"scope", {{"required_hz", 10}, {"max_input_age_ms", 100},
                      {"required_roles", {"joint_state"}}}}});
-      acceptance["proposition_id"] = "target_moved";
+      acceptance["proposition_id"] = proposition;
     }
     const auto f = apply("accept_failure", acceptance);
     const auto j = apply(
@@ -103,14 +105,14 @@ struct Fixture {
                     {"critic", artifact("critic_model")},
                     {"recovery", artifact("recovery_model")},
                     {"contract",
-                     {{"evidence_class", "target_moved"},
+                     {{"evidence_class", proposition},
                       {"entry_predicate", "target_displaced"},
                       {"completion_predicate", "target_reacquired"},
-                      {"exit_gate", {{"query_id", "target_reacquired"}, {"recovery_id", "reacquire"},
+                      {"exit_gate", {{"proposition_id", proposition}, {"query_id", "target_reacquired"}, {"recovery_id", "reacquire"},
                                      {"threshold", 0.5}, {"max_age_ms", 100}, {"persistence_ms", 0}}},
                       {"fallback", "hold"},
                       {"controller_id", "so101"},
-                      {"confidence_min", 0.7},
+                      {"confidence_min", threshold},
                       {"timeout_ms", 1000},
                       {"retry_budget", 1}}}};
     content["validation"] =
@@ -125,12 +127,12 @@ struct Fixture {
                   {"recovery_sha256", content["recovery"]["sha256"]}});
     return apply("submit_bundle", {{"job_id", j["id"]}, {"bundle", content}});
   }
-  Json deploy(bool with_proposition = false) {
-    const auto b = bundle(with_proposition);
+  Json deploy(bool with_proposition = false, const std::string &proposition = "target_moved", double threshold = .7) {
+    const auto b = bundle(with_proposition, proposition, threshold);
     apply("approve_bundle",
           {{"bundle_id", b["id"]}, {"content_hash", b["content_hash"]}});
     if (with_proposition)
-      apply("link_proposition_recovery", {{"proposition_id", "target_moved"},
+      apply("link_proposition_recovery", {{"proposition_id", proposition},
             {"bundle_id", b["id"]}, {"content_hash", b["content_hash"]}});
     return apply("deploy", {{"bundle_id", b["id"]}});
   }
@@ -201,7 +203,7 @@ struct FakeCritic final : CriticAdapter {
   int authorization_clears = 0;
   Json loaded_contract;
   double exit_score = 1;
-  std::optional<Detection> detection = Detection{"tiny", "target_moved", 0.9};
+  std::optional<Detection> detection = Detection{"tiny", "target_moved", 0.99};
   bool ready() const override { return true; }
   bool load(const fs::path &, const Json &, const Json &contract) override {
     loaded_contract = contract;
@@ -972,9 +974,10 @@ void authorization_tests() {
     FakeCritic critic;
     FakeController controller;
     Runtime runtime(f.store, critic, controller);
-    rejects([&] { runtime.activate(); }, "attached approved recovery");
-    check(controller.begins == 0 && controller.holds == 0,
-          "approval without proposition attachment cannot intervene");
+    runtime.activate();
+    check(f.store.snapshot().at("propositions").at("target_moved").at("recovery").at("bundle_id") == b.at("id") &&
+              controller.begins == 0 && controller.holds == 0,
+          "deploy atomically attaches the approved recovery without intervention before detection");
   }
   {
     Fixture f;
@@ -1004,6 +1007,193 @@ void authorization_tests() {
     check(controller.holds == 0, "disarming monitoring does not stop the robot");
   }
 }
+struct RoutingCritic final : CriticAdapter {
+  std::map<std::string, Detection> decisions;
+  std::set<std::string> authorized;
+  bool ready() const override { return true; }
+  bool load(const fs::path &, const Json &, const Json &contract) override {
+    authorized.insert(contract.at("runtime_activation").at("deployment_id")); return true;
+  }
+  void clear_deployment_authorization(const std::string &id) override { authorized.erase(id); }
+  std::optional<Detection> evaluate(const Observations &) override { return std::nullopt; }
+  std::optional<Detection> evaluate_for_deployment(const Observations &, const std::string &id) override {
+    if (!authorized.contains(id) || !decisions.contains(id)) return std::nullopt;
+    return decisions.at(id);
+  }
+  Json evaluate_exit(const Observations &v, const Json &gate) override {
+    for (const auto &[id, d] : decisions) if (d.proposition_id == gate.at("proposition_id").get<std::string>())
+      return {{"kind", "recovery_exit"}, {"query_id", gate.at("query_id")}, {"recovery_id", gate.at("recovery_id")},
+        {"deployment_id", id}, {"deployment_validated", authorized.contains(id)}, {"observable", true},
+        {"t_ns", v.receipt_ros_ns}, {"epoch", v.epoch}, {"score", 1.0}};
+    return nullptr;
+  }
+  void set(const Json &deployment, const std::string &proposition, double probability) {
+    const auto id = deployment.at("id").get<std::string>();
+    Detection d{"model", proposition, probability, 10, 5, "trained_critic", id, true};
+    d.proposition_id = proposition; decisions[id] = d;
+  }
+};
+void profile_routing_tests() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  const auto gamma = f.deploy(true, "gamma");
+  check(installed_recovery_routes(f.store.snapshot()).size() == 3, "install retains every proposition recovery");
+  check(Store(f.store.root).snapshot().at("installed_deployments").at("alpha") == alpha.at("id"), "all recovery routes survive restart");
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}, {"gamma", "shadow"}}}});
+  RoutingCritic critic;
+  critic.set(alpha, "alpha", .96); critic.set(beta, "beta", .99); critic.set(gamma, "gamma", 1.0);
+  std::vector<FakeController *> controllers;
+  ProfileRuntime runtime(f.store, critic, [&] {
+    auto result = std::make_unique<FakeController>(); controllers.push_back(result.get()); return result;
+  });
+  check(runtime.step({}, -.1).at("kind") == "recovery_routes_updated" && controllers[0]->begins == 0,
+        "automatic setup waits for fresh observation after preparing all routes");
+  const auto first = runtime.step({}, 0);
+  check(first.at("kind") == "recovery_started" && first.at("proposition_id") == "beta", "highest online probability routes to its own recovery");
+  check(controllers.size() == 2 && controllers[0]->prepares == 1 && controllers[1]->prepares == 1, "all online executors are preloaded before dispatch");
+  check(controllers[0]->begins == 0 && controllers[1]->begins == 1, "shadow and simultaneous matches cannot start competing controllers");
+  check(critic.authorized.size() == 2, "critic retains independent deployment authorizations");
+  runtime.step({}, .1);
+  check(controllers[0]->begins == 0, "another recovery cannot acquire authority during an episode");
+  controllers[1]->outcome = "succeeded";
+  check(runtime.step({}, .2).at("kind") == "recovery_completed", "matching recovery completes its own exit gate");
+  check(runtime.step({}, .3).at("proposition_id") == "alpha" && controllers[0]->begins == 1, "still-valid simultaneous match runs after handback");
+  controllers[0]->outcome = "succeeded";
+  runtime.step({}, .4);
+  check(runtime.step({}, .5).is_null() && controllers[1]->begins == 1, "persistent positives do not repeat completed recoveries");
+  critic.decisions.erase(alpha.at("id").get<std::string>()); runtime.step({}, .55);
+  critic.set(alpha, "alpha", .96);
+  check(runtime.step({}, .56).is_null() && controllers[0]->begins == 1, "unknown evidence cannot rearm a fired proposition");
+  critic.set(alpha, "alpha", .90); runtime.step({}, .6);
+  check(controllers[0]->begins == 1, "exactly ninety percent never enforces");
+  critic.set(alpha, "alpha", .900001);
+  check(runtime.step({}, .7).at("kind") == "recovery_started" && controllers[0]->begins == 2, "probability strictly above ninety percent enforces on a new crossing");
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "shadow"}, {"beta", "online"}, {"gamma", "online"}}}});
+  check(runtime.step({}, .8).at("kind") == "fallback" && runtime.status == "held", "switching active route to shadow holds authority");
+  check(runtime.step({}, .9).is_null() && controllers.size() == 2, "held route prevents other recoveries from taking over");
+  check(runtime.deactivate().at("authority_retained") == true, "deactivation reports retained hold authority");
+}
+void profile_probability_and_isolation_tests() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}}}});
+  RoutingCritic critic;
+  critic.set(alpha, "alpha", .9); critic.set(beta, "beta", .89);
+  std::vector<FakeController *> controllers;
+  ProfileRuntime runtime(f.store, critic, [&] {
+    auto result = std::make_unique<FakeController>(); controllers.push_back(result.get()); return result;
+  });
+  runtime.step({}, -.1);
+  check(runtime.step({}, 0).is_null(), "subthreshold routes remain monitoring");
+  critic.set(alpha, "alpha", 1.0); critic.decisions.at(alpha.at("id")).deployment_validated = false;
+  critic.set(beta, "beta", std::numeric_limits<double>::quiet_NaN());
+  check(runtime.step({}, .1).is_null(), "unvalidated and nonfinite scores cannot acquire authority");
+  critic.set(alpha, "beta", 1.0); critic.set(beta, "beta", .95);
+  check(runtime.step({}, .2).at("proposition_id") == "beta" && controllers[0]->begins == 0, "mismatched proposition cannot borrow another route authorization");
+  controllers[1]->outcome = "succeeded"; runtime.step({}, .3);
+  critic.set(alpha, "alpha", .99); critic.set(beta, "beta", .99);
+  critic.decisions.at(beta.at("id")).confidence = .1; runtime.step({}, .4); // alpha starts
+  critic.set(beta, "beta", .99); runtime.step({}, .5);
+  critic.set(beta, "beta", .1); runtime.step({}, .6);
+  controllers[0]->outcome = "succeeded"; runtime.step({}, .7);
+  check(runtime.step({}, .8).is_null() && controllers[1]->begins == 1, "queued match expires when current evidence clears");
+  f.apply("deactivate", {{"reason", "all routes disabled"}});
+  runtime.step({}, .9);
+  check(runtime.snapshot().at("routes").empty(), "profile deactivation removes every route");
+}
+void profile_replacement_tests() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}}}});
+  RoutingCritic critic;
+  critic.set(alpha, "alpha", .1); critic.set(beta, "beta", .1);
+  std::vector<FakeController *> controllers;
+  ProfileRuntime runtime(f.store, critic, [&] {
+    auto result = std::make_unique<FakeController>(); controllers.push_back(result.get()); return result;
+  });
+  runtime.step({}, 0); runtime.step({}, .1);
+  const auto replacement = f.deploy(true, "alpha");
+  check(replacement.at("previous") == alpha.at("id") &&
+        installed_recovery_routes(f.store.snapshot()).at("beta") == beta.at("id"), "redeployment replaces only its own proposition");
+  critic.set(replacement, "alpha", .99);
+  check(runtime.step({}, .2).at("kind") == "recovery_routes_updated", "replacement is prepared before the next live observation");
+  check(!critic.authorized.contains(alpha.at("id").get<std::string>()) && critic.authorized.contains(beta.at("id").get<std::string>()),
+        "replacing one critic authorization preserves unrelated routes");
+  check(runtime.step({}, .3).at("deployment_id") == replacement.at("id"), "updated proposition dispatches its replacement recovery");
+  f.apply("deactivate", {{"reason", "revoke all"}});
+  check(runtime.step({}, .4).at("kind") == "fallback" && runtime.status == "held", "revoking deployed routes during recovery retains a hold");
+}
+void profile_failed_route_isolation_test() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  f.apply("set_guidance", {{"failure_id", alpha.at("failure_id")}, {"guidance", "Replacement guidance invalidates this approval"}});
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}}}});
+  RoutingCritic critic; critic.set(alpha, "alpha", 1.0); critic.set(beta, "beta", .99);
+  ProfileRuntime runtime(f.store, critic, [] { return std::make_unique<FakeController>(); });
+  runtime.step({}, 0);
+  check(runtime.snapshot().at("route_errors").contains("alpha"), "unapproved route has its own diagnostic");
+  check(runtime.step({}, .1).at("proposition_id") == "beta", "an invalid route cannot disable another approved recovery");
+}
+void profile_threshold_and_tie_tests() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  const auto strict = f.deploy(true, "strict", .98);
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}, {"strict", "online"}}}});
+  RoutingCritic critic;
+  critic.set(alpha, "alpha", .95); critic.set(beta, "beta", .95); critic.set(strict, "strict", .97);
+  std::vector<FakeController *> controllers;
+  ProfileRuntime runtime(f.store, critic, [&] {
+    auto result = std::make_unique<FakeController>(); controllers.push_back(result.get()); return result;
+  });
+  runtime.step({}, 0);
+  check(runtime.step({}, .1).at("proposition_id") == "alpha", "equal eligible probabilities use deterministic proposition ordering");
+  check(controllers[2]->begins == 0, "ninety percent floor never weakens a stricter approved threshold");
+  controllers[0]->outcome = "succeeded"; runtime.step({}, .2);
+  check(runtime.step({}, .3).at("proposition_id") == "beta", "second equal-probability match remains pending");
+  controllers[1]->outcome = "succeeded"; runtime.step({}, .4);
+  critic.set(strict, "strict", .981);
+  check(runtime.step({}, .5).at("proposition_id") == "strict", "stricter route triggers once its approved threshold is met");
+}
+void execution_mode_tests() {
+  Fixture f;
+  const auto d = f.deploy(true);
+  FakeCritic critic;
+  FakeController controller;
+  critic.detection->deployment_validated = true;
+  critic.detection->deployment_id = d["id"];
+  critic.detection->proposition_id = "target_moved";
+  f.apply("set_proposition_modes", {{"modes", {{"target_moved", "shadow"}}}});
+  const auto shadow_candidate = f.candidate();
+  check(shadow_candidate.at("execution_mode") == "shadow" &&
+        !f.store.snapshot().at("candidates").at(shadow_candidate.at("id").get<std::string>()).at("evidence").is_null(),
+        "shadow still creates incidents with attached evidence");
+  Runtime runtime(f.store, critic, controller);
+  check(runtime.step({}, 0).is_null() && controller.begins == 0, "shadow does not auto activate");
+  runtime.activate();
+  check(runtime.step({}, 0.1).is_null() && controller.begins == 0 && controller.holds == 0, "shadow does not enforce even after activation");
+  f.apply("set_proposition_modes", {{"modes", {{"target_moved", "online"}}}});
+  check(runtime.step({}, 0.2)["kind"] == "recovery_started" && controller.begins == 1, "online immediately enforces without incident review");
+  f.apply("set_proposition_modes", {{"modes", {{"target_moved", "shadow"}}}});
+  check(runtime.step({}, 0.3)["kind"] == "fallback" && controller.holds == 1, "switch during recovery retains safe hold");
+  rejects([&] { f.apply("set_proposition_modes", {{"modes", {{"target_moved", "invalid"}}}}); }, "invalid execution mode");
+  Fixture automatic;
+  const auto deployed = automatic.deploy(true);
+  FakeCritic automatic_critic;
+  FakeController automatic_controller;
+  automatic_critic.detection->deployment_validated = true;
+  automatic_critic.detection->deployment_id = deployed["id"];
+  automatic_critic.detection->proposition_id = "target_moved";
+  automatic.apply("set_proposition_modes", {{"modes", {{"target_moved", "online"}}}});
+  Runtime online(automatic.store, automatic_critic, automatic_controller);
+  check(online.step({}, 0)["kind"] == "recovery_started", "online installs activate automatically");
+  online.deactivate();
+  check(online.step({}, 1).is_null(), "manual deactivation stays disabled");
+}
 void authorized_handover_test() {
   Fixture f;
   const auto d = f.deploy(true);
@@ -1026,7 +1216,7 @@ void authorized_handover_test() {
             authority.releases == 1, "runtime confirms complete handover round trip");
   critic.detection.reset();
   runtime.step({}, 0.3);
-  critic.detection = Detection{"tiny", "target_moved", 0.9};
+  critic.detection = Detection{"tiny", "target_moved", 0.99};
   critic.detection->deployment_validated = true;
   critic.detection->deployment_id = d["id"];
   critic.detection->proposition_id = "target_moved";
@@ -1157,7 +1347,7 @@ void runtime_tests() {
   check(r.step({}, 0.2).is_null(), "latched evidence does not retrigger");
   critic.detection.reset();
   r.step({}, 0.3);
-  critic.detection = Detection{"tiny", "target_moved", 0.9};
+  critic.detection = Detection{"tiny", "target_moved", 0.99};
   critic.detection->deployment_id = deployment["id"];
   critic.detection->deployment_validated = true;
   critic.detection->proposition_id = "target_moved";
@@ -1208,6 +1398,12 @@ int main() {
     recipe_workflow_tests();
     handover_tests();
     authorization_tests();
+    profile_routing_tests();
+    profile_probability_and_isolation_tests();
+    profile_replacement_tests();
+    profile_failed_route_isolation_test();
+    profile_threshold_and_tie_tests();
+    execution_mode_tests();
     authorized_handover_test();
     runtime_handback_failure_tests();
     runtime_operator_halt_tests();

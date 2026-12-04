@@ -1,4 +1,5 @@
 #include "store.hpp"
+#include "runtime.hpp"
 #include "critic_features.hpp"
 #include "recovery_library.hpp"
 #include <algorithm>
@@ -75,6 +76,8 @@ Json snapshot(Database &db) {
   value["capabilities"]["incident_click_v1"] = true;
   value["capabilities"]["capture_context_v1"] = true;
   value["capabilities"]["recovery_recipe_v1"] = true;
+  value["capabilities"]["proposition_execution_modes"] = true;
+  value["capabilities"]["multi_recovery_routes_v1"] = true;
   return value;
 }
 const std::map<std::string, std::string> artifacts = {
@@ -774,6 +777,14 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
         {"id", id}, {"status", status}, {"window", window},
         {"requested_by", actor}, {"candidate_id", candidate_id}};
   }
+  if (op == "set_proposition_modes") {
+    const auto &modes = p.at("modes");
+    require(modes.is_object() && modes.size() <= 4096, "invalid proposition modes");
+    for (const auto &[id, mode] : modes.items())
+      require(!id.empty() && (mode == "online" || mode == "shadow"), "invalid execution mode");
+    s["proposition_modes"] = modes;
+    return modes;
+  }
   if (op == "set_critic_context") {
     const auto &context = p.at("context");
     require(context.value("schema_version", 0) == 1,
@@ -872,6 +883,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
         {"critic_context", captured.is_object() ? captured.value("critic_context", Json(nullptr)) : s["critic_context"]},
         {"capture_context", captured},
         {"capture_profile_revision", captured.is_object() ? captured.at("profile_revision") : s["revision"]},
+        {"execution_mode", d.value("execution_mode", s.value("proposition_modes", Json::object()).value(d.value("proposition_id", d.value("evidence_class", "")), s.contains("proposition_modes") ? "shadow" : "online"))},
         {"detection", d}, {"status", "pending_review"},
         {"approved_recovery_match", nullptr}, {"evidence", nullptr}};
     s["candidates"][id] = candidate;
@@ -929,6 +941,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
                 {"recovery", bundle.value()["content"]["recovery"]},
                 {"confidence", detection["confidence"]},
                 {"threshold", proposition.value().value("candidate_threshold", 0.95)},
+                {"execution_mode", c.value("execution_mode", "online")},
                 {"match", "exact_proposition"}};
           }
         }
@@ -1139,13 +1152,21 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
                 f["guidance_revision"] == b["guidance_revision"],
             "only current approved bundles can be deployed");
     verify_bundle_artifacts(*this, b.at("content"));
+    auto routes = installed_recovery_routes(s);
+    const auto proposition = f.value("proposition_id", "");
+    if (!proposition.empty()) {
+      // Deployment installs the exact approved bundle on its failure's route.
+      // Browser and generated deployments use the same atomic attachment.
+      s["propositions"].at(proposition)["recovery"] =
+          {{"bundle_id", b.at("id")}, {"content_hash", b.at("content_hash")}};
+    }
     const auto id = "d-" + unique_id().substr(0, 16);
     Json d = {{"id", id},
               {"bundle_id", b["id"]},
               {"failure_id", f["id"]},
               {"content_hash", b["content_hash"]},
               {"installed_by", actor},
-              {"previous", s["installed_deployment"]},
+              {"previous", proposition.empty() ? s["installed_deployment"] : routes.value(proposition, Json(nullptr))},
               {"status", "installed_not_enforcing"},
               {"blockers", {"critic_inference", "recovery_controller"}},
               {"runtime_configuration",
@@ -1153,6 +1174,12 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
                 {"critic", b["content"]["critic"]},
                 {"recovery", b["content"]["recovery"]},
                 {"contract", b["content"]["contract"]}}}};
+    // A deployment supersedes only this proposition's previous recovery.
+    if (!proposition.empty()) {
+      d["proposition_id"] = proposition;
+      routes[proposition] = id;
+    }
+    s["installed_deployments"] = routes;
     s["deployments"][id] = d;
     s["installed_deployment"] = id;
     s["enforcement_status"] = "installed_not_enforcing";
@@ -1162,6 +1189,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     Json r = {{"previous", s["installed_deployment"]},
               {"reason", required_text(p.at("reason"), "reason")}};
     s["installed_deployment"] = nullptr;
+    s["installed_deployments"] = Json::object();
     s["enforcement_status"] =
         s.value("critic_deployment", Json(nullptr)).is_object() ? "shadow" : "unavailable";
     refresh_critic_readiness(s);

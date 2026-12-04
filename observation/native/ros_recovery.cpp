@@ -29,7 +29,7 @@ struct PrivateExecutor {
   PrivateExecutor(const std::shared_ptr<rclcpp::Context> &context,
                   const std::string &name)
       : node(std::make_shared<rclcpp::Node>(
-            name, rclcpp::NodeOptions().context(context))) {
+            name + "_" + unique_id().substr(0, 8), rclcpp::NodeOptions().context(context))) {
     rclcpp::ExecutorOptions options;
     options.context = context;
     executor =
