@@ -503,8 +503,10 @@ SHA-256 digest of that credential. `--name <device-name>` overrides the Linux
 hostname. Immediately after approval, `connect` searches ROS domain IDs 0
 through 232 in ascending batches. Every locator gets at least five seconds for
 asynchronous DDS discovery. Candidates are confirmed one at a time in numeric
-order; the first domain reproduced by the isolated confirmation becomes the
-authoritative setup inventory and the search stops immediately. `ROS_DOMAIN_ID`
+order; the first domain whose isolated confirmation captures an application
+topic sample becomes the authoritative setup inventory and the search stops.
+Graph presence or samples from `/rosout` and `/parameter_events` alone do not
+qualify: the search continues past idle daemons and silent graphs. `ROS_DOMAIN_ID`
 is not required and does not bias automatic discovery. Locator and confirmation
 snapshots are never combined.
 
@@ -514,9 +516,11 @@ batch. `--scan-settle-ms` may raise the discovery window above its five-second
 minimum. `--json` emits
 newline-delimited pairing and scan progress records. Setup advances and the
 background service starts only after the authoritative scan finds at least one
-active ROS 2 domain and captures one topic sample. If either is missing, start
-the robot software or simulation and run `rearguard connect` again; the failed
-inventory remains available for diagnosis.
+active ROS 2 domain and captures one application topic sample. If none qualifies
+after the full sweep, the failed inventory retains rejected domains and their
+per-topic capture errors for diagnosis at
+`~/.local/state/rearguard/service/setup-inventory.json` (respecting
+`REARGUARD_STATE_DIR` and `XDG_STATE_HOME`).
 
 ---
 

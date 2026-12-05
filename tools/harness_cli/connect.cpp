@@ -1,4 +1,5 @@
 #include "connect.hpp"
+#include "setup_scan.hpp"
 
 #include <curl/curl.h>
 #include <fcntl.h>
@@ -13,7 +14,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -270,93 +270,70 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                               {"domain_max", kLastDomain},
                               {"settle_ms", discovery_settle_ms},
                               {"parallelism", batch_size},
-                              {"mode", "first_active"}}},
+                              {"mode", "first_sampled"}}},
                    {"available_domain_ids", Json::array()},
                    {"domains", Json::array()},
                    {"ros", nullptr},
                    {"device", nullptr}};
     try {
-        bool found = false;
-        for (int first = kFirstDomain;
-             first <= kLastDomain && !found;
-             first += batch_size) {
-            const int last = std::min(kLastDomain, first + batch_size - 1);
-            if (!options.json && is_interactive()) {
-                const bool color = supports_color();
-                static constexpr char frames[] = {'|', '/', '-', '\\'};
-                const int completed = first - kFirstDomain;
-                const int before_progress = (completed * 100) / kDomainCount;
-                constexpr int kBarWidth = 24;
-                const int filled = (before_progress * kBarWidth) / 100;
-                std::printf("\r\033[K    %s%c%s [", paint(color, "\033[1;36m"),
-                            frames[static_cast<unsigned int>(sequence) % 4U],
-                            paint(color, "\033[0m"));
-                for (int cell = 0; cell < kBarWidth; ++cell)
-                    std::printf("%c", cell < filled ? '=' : ' ');
-                std::printf("] %3d%%  scanning domains %d–%d", before_progress, first, last);
-                std::fflush(stdout);
-            }
-            auto batch_options = scan_options(first, last, discovery_settle_ms, batch_size);
-            auto batch = harness::observation::ros_discover(batch_options);
-            if (inventory["ros"].is_null()) inventory["ros"] = batch["ros"];
-            if (inventory["device"].is_null()) inventory["device"] = batch["device"];
-
-            const int progress = ((last + 1) * 100) / kDomainCount;
-            ++sequence;
-            const auto progress_inventory = progress_payload(batch);
-            synced = report_scan_event(api_url, anon_key, device_id, secret, scan_id,
-                                       sequence, "scanning", progress, progress_inventory, first, last,
-                                       {}, synced) &&
-                     synced;
-            if (options.json) {
-                std::printf("%s\n", Json{{"status", "scan_progress"},
-                                          {"scan_id", scan_id},
-                                          {"sequence", sequence},
-                                          {"progress", progress},
-                                          {"domain_min", first},
-                                          {"domain_max", last},
-                                          {"available_domain_ids", batch["available_domain_ids"]}}
-                                         .dump()
-                                         .c_str());
-            } else if (is_interactive()) {
-                constexpr int kBarWidth = 24;
-                const int filled = (progress * kBarWidth) / 100;
-                std::printf("\r\033[K    %s›%s [", paint(supports_color(), "\033[1;36m"),
-                            paint(supports_color(), "\033[0m"));
-                for (int cell = 0; cell < kBarWidth; ++cell)
-                    std::printf("%c", cell < filled ? '=' : ' ');
-                std::printf("] %3d%%  scanned domains %d–%d", progress, first, last);
-                std::fflush(stdout);
-            }
-
-            // Confirm candidates in numeric order and stop at the first domain
-            // that survives a full isolated scan. The environment's
-            // ROS_DOMAIN_ID is intentionally irrelevant: connect discovers the
-            // active graph without asking the operator for its domain.
-            std::set<int> candidates;
-            for (const auto& id : batch["available_domain_ids"])
-                if (id.is_number_integer()) candidates.insert(id.get<int>());
-            for (const int domain_id : candidates) {
-                if (!options.json) {
-                    std::printf("\r\033[K    Verifying first active domain %d · %d ms thorough scan\n",
-                                domain_id, discovery_settle_ms);
+        discover_setup_domains(inventory, batch_size,
+            [&](int first, int last, int parallelism, bool confirmation) {
+                if (confirmation) {
+                    const int domain_id = first;
+                    if (!options.json) {
+                        std::printf("\r\033[K    Verifying candidate domain %d · %d ms thorough scan\n",
+                                    domain_id, discovery_settle_ms);
+                        std::fflush(stdout);
+                    }
+                } else {
+                    if (!options.json && is_interactive()) {
+                        const bool color = supports_color();
+                        static constexpr char frames[] = {'|', '/', '-', '\\'};
+                        const int completed = first - kFirstDomain;
+                        const int before_progress = (completed * 100) / kDomainCount;
+                        constexpr int kBarWidth = 24;
+                        const int filled = (before_progress * kBarWidth) / 100;
+                        std::printf("\r\033[K    %s%c%s [", paint(color, "\033[1;36m"),
+                                    frames[static_cast<unsigned int>(sequence) % 4U],
+                                    paint(color, "\033[0m"));
+                        for (int cell = 0; cell < kBarWidth; ++cell)
+                            std::printf("%c", cell < filled ? '=' : ' ');
+                        std::printf("] %3d%%  scanning domains %d–%d", before_progress, first, last);
+                        std::fflush(stdout);
+                    }
+                }
+                return harness::observation::ros_discover(
+                    scan_options(first, last, discovery_settle_ms, parallelism));
+            },
+            [&](const Json& batch, int first, int last) {
+                const int progress = ((last + 1) * 100) / kDomainCount;
+                ++sequence;
+                const auto progress_inventory = progress_payload(batch);
+                synced = report_scan_event(api_url, anon_key, device_id, secret, scan_id,
+                                           sequence, "scanning", progress, progress_inventory, first, last,
+                                           {}, synced) &&
+                         synced;
+                if (options.json) {
+                    std::printf("%s\n", Json{{"status", "scan_progress"},
+                                              {"scan_id", scan_id},
+                                              {"sequence", sequence},
+                                              {"progress", progress},
+                                              {"domain_min", first},
+                                              {"domain_max", last},
+                                              {"available_domain_ids", batch["available_domain_ids"]}}
+                                             .dump()
+                                             .c_str());
+                } else if (is_interactive()) {
+                    constexpr int kBarWidth = 24;
+                    const int filled = (progress * kBarWidth) / 100;
+                    std::printf("\r\033[K    %s›%s [", paint(supports_color(), "\033[1;36m"),
+                                paint(supports_color(), "\033[0m"));
+                    for (int cell = 0; cell < kBarWidth; ++cell)
+                        std::printf("%c", cell < filled ? '=' : ' ');
+                    std::printf("] %3d%%  scanned domains %d–%d", progress, first, last);
                     std::fflush(stdout);
                 }
-                auto confirmation_options =
-                    scan_options(domain_id, domain_id, discovery_settle_ms, 1);
-                auto confirmation = harness::observation::ros_discover(confirmation_options);
-                if (!confirmation.contains("domains") || confirmation["domains"].empty())
-                    continue;
-                inventory["ros"] = confirmation["ros"];
-                inventory["device"] = confirmation["device"];
-                inventory["available_domain_ids"] = Json::array({domain_id});
-                inventory["domains"] = Json::array({confirmation["domains"].front()});
-                inventory["scan"]["selected_domain_id"] = domain_id;
-                inventory["scan"]["searched_through_domain_id"] = last;
-                found = true;
-                break;
-            }
-        }
+            });
 
         inventory["captured_wall_ns"] = harness::observation::wall_ns();
         inventory["inventory_hash"] = harness::observation::digest(inventory);
@@ -365,22 +342,11 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
         harness::observation::atomic_json(service_directory / "setup-inventory.json",
                                           inventory);
         const bool has_active_domain = !inventory["domains"].empty();
-        bool has_captured_sample = false;
-        for (const auto& domain : inventory["domains"]) {
-            if (!domain.contains("topics") || !domain["topics"].is_array()) continue;
-            for (const auto& topic : domain["topics"]) {
-                if (topic.contains("sample") && topic["sample"].is_object() &&
-                    topic["sample"].value("status", "") == "captured") {
-                    has_captured_sample = true;
-                    break;
-                }
-            }
-            if (has_captured_sample) break;
-        }
+        const bool has_captured_sample = inventory["scan"].contains("selected_domain_id");
         if (!has_active_domain || !has_captured_sample) {
             const std::string message = !has_active_domain
                 ? "No active ROS 2 domain was found. Start the robot or simulation and run `rearguard connect` again."
-                : "ROS 2 was found, but no topic sample was captured. Start a publisher and run `rearguard connect` again.";
+                : "ROS 2 graphs were found, but no application topic sample was captured across domains 0–232. Inspect setup-inventory.json for per-topic capture errors and run `rearguard connect` again.";
             ++sequence;
             report_scan_event(api_url, anon_key, device_id, secret, scan_id, sequence,
                               "failed", 100, inventory, -1, -1, message, synced);

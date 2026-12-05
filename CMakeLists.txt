@@ -367,6 +367,10 @@ option(HARNESS_BUILD_TESTS "Build tests" ON)
 if(HARNESS_BUILD_TESTS)
   enable_testing()
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(harness_setup_scan_tests tests/unit/setup_scan_test.cpp)
+  target_include_directories(harness_setup_scan_tests PRIVATE tools/harness_cli)
+  target_link_libraries(harness_setup_scan_tests PRIVATE nlohmann_json::nlohmann_json harness_flags)
+  add_test(NAME harness_setup_scan_tests COMMAND harness_setup_scan_tests)
   add_test(NAME harness_update_tests
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/update_test.py
       $<TARGET_FILE:harness_cli> ${CMAKE_CURRENT_SOURCE_DIR}/scripts/install.sh)
