@@ -2,6 +2,7 @@
 #include "store.hpp"
 #include "sync.hpp"
 #include "service.hpp"
+#include "history_recovery.hpp"
 #ifdef HARNESS_WITH_RECOVERY_ROS
 #include "ros_library_recovery.hpp"
 #endif
@@ -73,6 +74,22 @@ Json workflow(const Options &o) {
     require(fs::create_directory(out), "output directory already exists");
     fs::copy_file(artifact, out / "evidence.mcap");
     atomic_json(out / "request.json", job);
+    if (recipe && job.value("guidance", "") == "Retreat to checkpoint") {
+      const auto binding = job.at("binding");
+      require(digest(binding) == job.at("binding_hash").get<std::string>(), "recipe request binding changed");
+      if (binding.contains("recovery_controller") && binding.contains("recovery_adapters")) {
+#ifdef HARNESS_WITH_RECOVERY_ROS
+        const auto implementations = installed_recovery_implementations("/proc/self/exe");
+        const Json contract = {{"controller_id",binding.at("recovery_controller").at("id")}};
+        atomic_json(out / "recipe.json", automatic_history_retreat_recipe(binding,contract,implementations));
+#endif
+      } else {
+        atomic_json(out / "preparation.json", {{"status","requires_workcell_integration"},
+          {"checkpoint_source","measured_joint_history"},{"lookback_ms",5000},{"alignment_lead_ms",500},
+          {"named_checkpoint_required",false},
+          {"reason","Recovery controller, arm limits, current-scene validation and client handback are not bound."}});
+      }
+    }
     return {{"path", out.string()},
             {"status", recipe ? "ready_for_recipe_validation" : "ready_for_external_generator"},
             {"input_hash", job["input_hash"]},

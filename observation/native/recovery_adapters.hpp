@@ -1,10 +1,11 @@
 #pragma once
 #include "recovery_library.hpp"
+#include "history_recovery.hpp"
 #include <map>
 #include <set>
 
 namespace harness::observation {
-enum class RecoveryBackend { moveit_plan, joint_trajectory, nav2_pose, gripper_gap };
+enum class RecoveryBackend { moveit_plan, joint_trajectory, nav2_pose, gripper_gap, validate_trajectory };
 enum class ActionState { pending, succeeded, failed, cancelled };
 struct ActionReply { ActionState state = ActionState::pending; Json result; };
 // Transport must track late acceptance/results after cancellation. A request is
@@ -57,6 +58,9 @@ class AdapterRecoveryLibraryPort final : public RecoveryLibraryPort {
   Phase phase_ = Phase::idle;
   bool configured_ = false, cancelling_ = false;
   bool contact_active_ = false;
+  RecoveryMotionHistory history_;
+  bool history_enabled_ = false, history_frozen_ = false;
+  Json history_plan_;
   Ns stage_started_monotonic_ns_ = 0;
   double stage_timeout_s_ = 0;
   bool measured_arm_ready(const Json &) const;
@@ -70,6 +74,8 @@ public:
   bool ready() const override { return true; }
   bool configure(const RecoveryRecipe &, const Json &, const Json &) override;
   void observe(const Observations &) override;
+  bool can_begin_episode() const override;
+  bool begin_episode() override;
   RecoveryEvidence test(const std::string &) override;
   bool start(const RecoveryStage &) override;
   std::string poll() override;

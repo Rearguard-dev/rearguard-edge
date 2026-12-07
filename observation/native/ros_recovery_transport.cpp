@@ -2,6 +2,7 @@
 #include <control_msgs/action/follow_joint_trajectory.hpp>
 #include <control_msgs/action/gripper_command.hpp>
 #include <moveit_msgs/action/move_group.hpp>
+#include <moveit_msgs/srv/get_state_validity.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -15,12 +16,53 @@ using Move = moveit_msgs::action::MoveGroup;
 using Follow = control_msgs::action::FollowJointTrajectory;
 using Navigate = nav2_msgs::action::NavigateToPose;
 using Grip = control_msgs::action::GripperCommand;
+using Validity = moveit_msgs::srv::GetStateValidity;
 struct Pending {
   std::mutex mutex;
   ActionReply reply;
   bool cancelled = false;
+  bool validation_only = false;
   std::function<void()> request_cancel;
 };
+void validate_next(const rclcpp::Client<Validity>::SharedPtr &client, const std::shared_ptr<Pending> &pending,
+                   const std::shared_ptr<const Json> &request, std::size_t index) {
+  {
+    std::scoped_lock lock(pending->mutex);
+    if (pending->cancelled) { pending->reply.state = ActionState::cancelled; return; }
+  }
+  try {
+    const auto &path = request->at("trajectory");
+    if (index == path.at("points").size()) {
+      std::scoped_lock lock(pending->mutex);
+      pending->reply = {pending->cancelled ? ActionState::cancelled : ActionState::succeeded,
+        {{"valid",true},{"trajectory_hash",request->at("trajectory_hash")},
+         {"scene_revision",request->at("scene_revision")},{"checked_states",index}}};
+      return;
+    }
+    auto query = std::make_shared<Validity::Request>();
+    query->group_name = request->at("group");
+    query->robot_state.is_diff = true;
+    query->robot_state.joint_state.name = path.at("joint_order").get<std::vector<std::string>>();
+    query->robot_state.joint_state.position = path.at("points").at(index).at("positions").get<std::vector<double>>();
+    client->async_send_request(query, [client,pending,request,index](rclcpp::Client<Validity>::SharedFuture future) {
+      try {
+        if (!future.get()->valid) {
+          std::scoped_lock lock(pending->mutex);
+          pending->reply = {pending->cancelled ? ActionState::cancelled : ActionState::failed,
+                            {{"valid",false},{"invalid_state",index}}};
+          return;
+        }
+        validate_next(client,pending,request,index+1);
+      } catch (const std::exception &error) {
+        std::scoped_lock lock(pending->mutex);
+        pending->reply = {ActionState::failed,{{"validation_error",error.what()}}};
+      }
+    });
+  } catch (const std::exception &error) {
+    std::scoped_lock lock(pending->mutex);
+    pending->reply = {ActionState::failed,{{"validation_error",error.what()}}};
+  }
+}
 template <typename Action, typename Convert>
 void send_action(const typename rclcpp_action::Client<Action>::SharedPtr &client,
                  const typename Action::Goal &goal, const std::shared_ptr<Pending> &pending,
@@ -81,6 +123,7 @@ struct RosRecoveryActionTransport::Impl {
   std::map<std::string, rclcpp_action::Client<Follow>::SharedPtr> follow;
   std::map<std::string, rclcpp_action::Client<Navigate>::SharedPtr> navigate;
   std::map<std::string, rclcpp_action::Client<Grip>::SharedPtr> grip;
+  std::map<std::string, rclcpp::Client<Validity>::SharedPtr> validity;
   std::map<std::string, std::shared_ptr<Pending>> pending;
   mutable std::mutex mutex;
   explicit Impl(const std::shared_ptr<rclcpp::Context> &context, bool sim)
@@ -104,6 +147,7 @@ RosRecoveryActionTransport::RosRecoveryActionTransport(const std::shared_ptr<rcl
     case RecoveryBackend::joint_trajectory: impl_->follow[endpoint] = rclcpp_action::create_client<Follow>(impl_->node, endpoint); break;
     case RecoveryBackend::nav2_pose: impl_->navigate[endpoint] = rclcpp_action::create_client<Navigate>(impl_->node, endpoint); break;
     case RecoveryBackend::gripper_gap: impl_->grip[endpoint] = rclcpp_action::create_client<Grip>(impl_->node, endpoint); break;
+    case RecoveryBackend::validate_trajectory: impl_->validity[endpoint] = impl_->node->create_client<Validity>(endpoint); break;
     }
   }
   impl_->executor.add_node(impl_->node);
@@ -116,6 +160,7 @@ bool RosRecoveryActionTransport::available(RecoveryBackend backend, const std::s
   case RecoveryBackend::joint_trajectory: return impl_->follow.contains(name) && impl_->follow.at(name)->action_server_is_ready();
   case RecoveryBackend::nav2_pose: return impl_->navigate.contains(name) && impl_->navigate.at(name)->action_server_is_ready();
   case RecoveryBackend::gripper_gap: return impl_->grip.contains(name) && impl_->grip.at(name)->action_server_is_ready();
+  case RecoveryBackend::validate_trajectory: return impl_->validity.contains(name) && impl_->validity.at(name)->service_is_ready();
   }
   return false;
 }
@@ -135,6 +180,14 @@ std::string RosRecoveryActionTransport::send(RecoveryBackend backend, const std:
   impl_->pending[id] = pending;
   try {
     switch (backend) {
+    case RecoveryBackend::validate_trajectory: {
+      const auto &path = request.at("trajectory");
+      require(path.at("points").is_array() && path.at("points").size() >= 2 &&
+              path.at("points").size() <= 10000 && digest(path) == request.at("trajectory_hash").get<std::string>(), "invalid history validation request");
+      pending->validation_only = true;
+      validate_next(impl_->validity.at(name),pending,std::make_shared<const Json>(request),0);
+      break;
+    }
     case RecoveryBackend::moveit_plan: {
       Move::Goal goal;
       auto &m = goal.request;
@@ -226,6 +279,9 @@ void RosRecoveryActionTransport::cancel(const std::string &id) {
     const auto &record = impl_->pending.at(id);
     std::scoped_lock record_lock(record->mutex);
     record->cancelled = true; cancel = record->request_cancel;
+    // State-validity queries cannot actuate. Late responses are ignored; no
+    // action cancellation acknowledgement is needed for these read-only calls.
+    if (record->validation_only) record->reply.state = ActionState::cancelled;
   }
   if (cancel) cancel();
 }

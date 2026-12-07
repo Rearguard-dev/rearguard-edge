@@ -74,6 +74,7 @@ struct Fixture {
   Fixture(std::string robot, std::string variant, std::vector<std::string> names)
       : family(std::move(robot)), model(std::move(variant)), joints(std::move(names)),
         hashes({{"qualified_contact_exit_v1", std::string(64, 'f')}, {"operator_halt_v1", std::string(64, 'e')}, {"pause_condition_v1", std::string(64, 'a')},
+                {"measured_history_retreat_v1", std::string(64, '7')}, {"measured_history_realign_v1", std::string(64, '8')},
                 {"moveit_joint_checkpoint_v1", std::string(64, 'b')},
                 {"gripper_gap_v1", std::string(64, 'c')}, {"nav2_pose_checkpoint_v1", std::string(64, 'd')}}),
         port(transport, environment, hashes) {
@@ -136,6 +137,48 @@ struct Fixture {
 template <class Fn> void each_arm(Fn fn) {
   Fixture so("so101", "so101", {"shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"}); fn(so);
   Fixture piper("agilex_piper", "piper", {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6"}); fn(piper);
+}
+void automatic_history_tests() {
+  for (int fault=0;fault<4;++fault) {
+    Fixture f("so101","so101",{"shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll"});
+    f.binding["recovery_adapters"]["arm"].erase("checkpoints");
+    f.binding["recovery_adapters"]["moveit"]["state_validity_service"]="/test/check_state_validity";
+    f.contract["timeout_ms"]=90000;
+    f.manifest=automatic_history_retreat_recipe(f.binding,f.contract,f.hashes);
+    check(f.configure(),"automatic recipe prepares without any named checkpoint");
+    check(!f.port.can_begin_episode(),"cold history cannot trigger recovery");
+    for (Ns i=0;i<=120;++i) {
+      f.environment.state["arm_positions"]=std::vector<double>(5,static_cast<double>(i)*.0015);
+      Observations o; o.epoch=1;o.receipt_ros_ns=2000000000LL+i*50000000LL;f.port.observe(o);
+    }
+    check(f.port.can_begin_episode() && f.port.begin_episode(),"trigger freezes measured five-second reference");
+    check(f.port.state_report().at("automatic_retreat").at("reference_ns")==8000000000LL,"reference is trigger time");
+    check(f.port.start(f.recipe.stages[1]),"automatic retreat submits path validation first");
+    const auto request=f.transport.sent.back().request;
+    check(f.transport.sent.back().backend==RecoveryBackend::validate_trajectory,"history cannot bypass collision validation");
+    const auto path=request.at("trajectory");
+    check(std::abs(path.at("points").back().at("positions")[0].get<double>()-.03)<1e-10,
+          "automatically selected target is five seconds before trigger");
+    Json receipt={{"valid",true},{"trajectory_hash",digest(path)},{"scene_revision","scene-1"}};
+    if (fault==1) receipt["trajectory_hash"]=std::string(64,'0');
+    if (fault==2) f.environment.state["scene_revision"]="scene-2";
+    if (fault==3) receipt["valid"]=false;
+    f.transport.finish(ActionState::succeeded,receipt);
+    if (fault) {
+      check(f.port.poll()=="failed" && f.transport.sent.size()==1,"invalid or stale path cannot execute");continue;
+    }
+    check(f.port.poll()=="running" && f.transport.sent.back().backend==RecoveryBackend::joint_trajectory &&
+          f.transport.sent.back().request==path,"only the exact validated arm path executes");
+    for (Ns i=1;i<=120;++i) {
+      f.environment.state["arm_positions"]=std::vector<double>(5,.18-static_cast<double>(i)*.00125);
+      Observations o;o.epoch=1;o.receipt_ros_ns=8000000000LL+i*50000000LL;f.port.observe(o);
+    }
+    f.transport.finish(ActionState::succeeded);check(f.port.poll()=="succeeded","retreat terminal result");
+    check(f.port.start(f.recipe.stages[2]),"re-alignment uses frozen approach history");
+    const auto aligned=f.transport.sent.back().request.at("trajectory");
+    check(std::abs(aligned.at("points").back().at("positions")[0].get<double>()-.045)<1e-10,
+          "alignment advances only half a second along the original approach");
+  }
 }
 void movement_tests() {
   each_arm([](Fixture &f) {
@@ -329,6 +372,7 @@ int main() {
             "Nav2 re-alignment preserves approved corrected orientation");
     });
     operator_halt_adapter_tests();
+    automatic_history_tests();
     movement_tests(); binding_tests(); cancellation_tests(); tool_and_base_tests(); composition_tests();
     std::cout << checks << " multi-arm recovery adapter checks passed\n"; return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

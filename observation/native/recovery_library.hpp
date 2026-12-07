@@ -40,6 +40,8 @@ struct RecoveryLibraryPort {
   virtual bool configure(const RecoveryRecipe &, const Json &binding,
                          const Json &contract) = 0;
   virtual void observe(const Observations &) = 0;
+  virtual bool can_begin_episode() const { return true; }
+  virtual bool begin_episode() { return true; }
   virtual RecoveryEvidence test(const std::string &predicate) = 0;
   virtual bool start(const RecoveryStage &) = 0;
   virtual std::string poll() = 0; // running, succeeded, failed

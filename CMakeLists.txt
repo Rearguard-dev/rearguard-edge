@@ -236,6 +236,7 @@ add_library(harness_observation STATIC
   observation/native/common.cpp observation/native/store.cpp
   observation/native/binding.cpp observation/native/recovery_library.cpp
   observation/native/recovery_adapters.cpp
+  observation/native/history_recovery.cpp
   observation/native/recovery_environment.cpp
   observation/native/evidence.cpp observation/native/capture_context.cpp observation/native/runtime.cpp observation/native/sync.cpp
   observation/native/recording_upload.cpp observation/native/execution_sampling.cpp
@@ -413,6 +414,9 @@ if(HARNESS_BUILD_TESTS)
   add_executable(harness_recovery_environment_tests tests/unit/recovery_environment_test.cpp)
   target_link_libraries(harness_recovery_environment_tests PRIVATE harness_observation harness_flags)
   add_test(NAME harness_recovery_environment_tests COMMAND harness_recovery_environment_tests)
+  add_executable(harness_history_recovery_tests tests/unit/history_recovery_test.cpp)
+  target_link_libraries(harness_history_recovery_tests PRIVATE harness_observation harness_flags)
+  add_test(NAME harness_history_recovery_tests COMMAND harness_history_recovery_tests)
   if(HARNESS_WITH_RECOVERY_ROS)
     add_executable(harness_ros_library_recovery_tests tests/unit/ros_library_recovery_test.cpp)
     target_link_libraries(harness_ros_library_recovery_tests PRIVATE harness_observation harness_flags)

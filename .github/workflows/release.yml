@@ -127,7 +127,7 @@ jobs:
           python3 - "${RUNNER_TEMP}/recovery-capabilities.json" <<'PY'
           import json, sys
           capabilities = json.load(open(sys.argv[1]))
-          required = {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1"}
+          required = {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1", "measured_history_retreat_v1", "measured_history_realign_v1"}
           assert set(capabilities["implementations"]) == required, "ROS recovery implementations missing from installed executable"
           assert all(len(value) == 64 for value in capabilities["implementations"].values())
           assert capabilities["workcell_qualified"] is False

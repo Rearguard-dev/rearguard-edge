@@ -66,19 +66,21 @@ bool AdapterRecoveryLibraryPort::configure(const RecoveryRecipe &recipe, const J
       require(number(arm.at(key), 1e-6, 0.25), "invalid arm tolerance");
     const auto root = "/" + binding.at("recovery_controller").at("id").get<std::string>() + "/";
     require(endpoint(arm.at("trajectory_action")).starts_with(root), "trajectory must use recovery controller");
-    require(arm.at("checkpoints").is_object() && !arm.at("checkpoints").empty(), "approved checkpoints required");
-    for (const auto &checkpoint : arm.at("checkpoints")) {
+    const auto checkpoints = arm.value("checkpoints", Json::object());
+    require(checkpoints.is_object(), "invalid checkpoint map");
+    for (const auto &checkpoint : checkpoints) {
       require(vector(checkpoint, joints.size()), "checkpoint dimension invalid");
       for (std::size_t i = 0; i < joints.size(); ++i)
         require(number(checkpoint[i], arm.at("lower")[i], arm.at("upper")[i]), "checkpoint outside limits");
     }
     if (config_.contains("moveit")) {
       const auto &m = config_.at("moveit");
-      require(exact_keys(m, {"action", "group", "pipeline", "planner", "planning_time_s", "velocity_scale", "acceleration_scale"}), "unknown MoveIt field");
+      require(exact_keys(m, {"action", "group", "pipeline", "planner", "planning_time_s", "velocity_scale", "acceleration_scale", "state_validity_service"}), "unknown MoveIt field");
       endpoint(m.at("action")); required_text(m.at("group"), "moveit.group");
       required_text(m.at("pipeline"), "moveit.pipeline"); required_text(m.at("planner"), "moveit.planner");
       require(number(m.at("planning_time_s"), 0.01, 30) && number(m.at("velocity_scale"), 0.001, 1) &&
               number(m.at("acceleration_scale"), 0.001, 1), "invalid MoveIt planning limits");
+      if (m.contains("state_validity_service")) endpoint(m.at("state_validity_service"));
     }
     if (config_.contains("tool")) {
       const auto &tool = config_.at("tool");
@@ -117,6 +119,20 @@ bool AdapterRecoveryLibraryPort::configure(const RecoveryRecipe &recipe, const J
       }
     }
     recipe_ = recipe;
+    history_enabled_ = history_frozen_ = false;
+    history_plan_ = nullptr;
+    for (const auto &stage : recipe.stages) if (stage.capability == "measured_history_retreat_v1") {
+      require(!history_enabled_, "one automatic retreat reference per episode required");
+      history_enabled_ = true;
+      history_.configure(arm, stage.parameters.at("lookback_ms").get<double>()/1000,
+                         stage.parameters.at("alignment_lead_ms").get<double>()/1000);
+    }
+    if (history_enabled_) {
+      require(recipe.manifest.value("recovery_action", "") == "retreat_checkpoint" &&
+        std::count_if(recipe.stages.begin(), recipe.stages.end(), [](const RecoveryStage &s) {
+          return s.capability == "measured_history_realign_v1";
+        }) == 1, "automatic retreat requires the composite re-alignment stage");
+    }
     resources_.clear();
     for (const auto &stage : recipe.stages) {
       require(validate_stage(stage), "unsupported recovery stage binding");
@@ -139,6 +155,16 @@ bool AdapterRecoveryLibraryPort::validate_stage(const RecoveryStage &stage) cons
   if (stage.action == RecoveryAction::pause_reobserve)
     return stage.capability == "pause_condition_v1" && p.is_object() && p.empty();
   if (stage.action == RecoveryAction::retreat_checkpoint || stage.action == RecoveryAction::realign_checkpoint) {
+    if (stage.capability == "measured_history_retreat_v1" || stage.capability == "measured_history_realign_v1") {
+      const bool retreat = stage.capability == "measured_history_retreat_v1";
+      return history_enabled_ && stage.action == (retreat ? RecoveryAction::retreat_checkpoint : RecoveryAction::realign_checkpoint) &&
+        (retreat ? (exact_keys(p, {"lookback_ms", "alignment_lead_ms"}) &&
+          number(p.at("lookback_ms"),1000,10000) && number(p.at("alignment_lead_ms"),1,1000) &&
+          p.at("alignment_lead_ms").get<double>() < p.at("lookback_ms").get<double>()) : p.empty()) &&
+        config_.contains("moveit") && config_.at("moveit").contains("state_validity_service") &&
+        transport_.available(RecoveryBackend::validate_trajectory, config_.at("moveit").at("state_validity_service")) &&
+        transport_.available(RecoveryBackend::joint_trajectory, config_.at("arm").at("trajectory_action"));
+    }
     if (stage.capability == "moveit_joint_checkpoint_v1")
       return exact_keys(p, {"checkpoint"}) && config_.contains("moveit") && p.contains("checkpoint") &&
           p.at("checkpoint").is_string() && config_.at("arm").at("checkpoints").contains(p.at("checkpoint").get<std::string>()) &&
@@ -168,7 +194,18 @@ bool AdapterRecoveryLibraryPort::validate_stage(const RecoveryStage &stage) cons
   // No generic force-controlled disengagement or vendor-tool reset fallback.
   return false;
 }
-void AdapterRecoveryLibraryPort::observe(const Observations &obs) { observations_ = obs; environment_.observe(obs); }
+void AdapterRecoveryLibraryPort::observe(const Observations &obs) {
+  observations_ = obs; environment_.observe(obs);
+  if (history_enabled_) history_.observe(environment_.measured_state(), obs.epoch, obs.receipt_ros_ns);
+}
+bool AdapterRecoveryLibraryPort::can_begin_episode() const {
+  return !history_enabled_ || history_.ready(observations_.epoch, observations_.receipt_ros_ns);
+}
+bool AdapterRecoveryLibraryPort::begin_episode() {
+  history_plan_ = nullptr;
+  history_frozen_ = history_enabled_ && history_.freeze(observations_.epoch, observations_.receipt_ros_ns);
+  return !history_enabled_ || history_frozen_;
+}
 RecoveryEvidence AdapterRecoveryLibraryPort::test(const std::string &predicate) { return environment_.test(predicate); }
 bool AdapterRecoveryLibraryPort::measured_arm_ready(const Json &state) const {
   const auto &arm = config_.at("arm");
@@ -186,8 +223,9 @@ bool AdapterRecoveryLibraryPort::measured_arm_ready(const Json &state) const {
   return true;
 }
 bool AdapterRecoveryLibraryPort::start(const RecoveryStage &stage) {
+  const bool settling = stage.capability == "pause_condition_v1";
   if (!configured_ || cancelling_ || !validate_stage(stage) || !terminal() ||
-      !resources_owned() || !environment_.quiescent()) return false;
+      !resources_owned() || (!settling && !environment_.quiescent())) return false;
   const auto approved = std::find_if(recipe_.stages.begin(), recipe_.stages.end(), [&](const RecoveryStage &s) {
     return s.id == stage.id && s.action == stage.action && s.capability == stage.capability &&
            s.implementation_hash == stage.implementation_hash && s.parameters == stage.parameters &&
@@ -206,13 +244,25 @@ bool AdapterRecoveryLibraryPort::start(const RecoveryStage &stage) {
   }
   if (stage.capability == "pause_condition_v1" || stage.capability == "operator_halt_v1") {
     resource_ = config_.at("arm").at("resource");
-    if (!environment_.owns(resource_) || !environment_.quiescent()) return false;
+    if (!environment_.owns(resource_) || (!settling && !environment_.quiescent())) return false;
     phase_ = Phase::paused; return true;
   }
   Json request;
   RecoveryBackend backend;
   std::string action;
-  if (stage.capability == "moveit_joint_checkpoint_v1") {
+  if (stage.capability == "measured_history_retreat_v1" || stage.capability == "measured_history_realign_v1") {
+    if (!history_frozen_) return false;
+    const auto &arm = config_.at("arm"); const auto &m = config_.at("moveit");
+    resource_ = arm.at("resource"); planning_state_ = environment_.measured_state();
+    if (!measured_arm_ready(planning_state_)) return false;
+    try {
+      history_plan_ = history_.trajectory(planning_state_.at("arm_positions"), stage.capability == "measured_history_realign_v1",
+        m.at("velocity_scale"), m.at("acceleration_scale"), stage.timeout_s);
+    } catch (...) { return false; }
+    request = {{"trajectory",history_plan_},{"trajectory_hash",digest(history_plan_)},
+      {"group",m.at("group")},{"scene_revision",planning_state_.at("scene_revision")}};
+    backend = RecoveryBackend::validate_trajectory; action = m.at("state_validity_service"); phase_ = Phase::planning;
+  } else if (stage.capability == "moveit_joint_checkpoint_v1") {
     const auto &arm = config_.at("arm"); const auto &m = config_.at("moveit");
     resource_ = arm.at("resource"); planning_state_ = environment_.measured_state();
     if (!environment_.owns(resource_) || !measured_arm_ready(planning_state_)) return false;
@@ -291,7 +341,10 @@ bool AdapterRecoveryLibraryPort::resources_owned() const {
 }
 std::string AdapterRecoveryLibraryPort::poll() {
   if (!configured_ || cancelling_) return "failed";
-  if (phase_ == Phase::paused) return resources_owned() && environment_.quiescent() ? "succeeded" : "failed";
+  if (phase_ == Phase::paused) {
+    if (!resources_owned()) return "failed";
+    return environment_.quiescent() ? "succeeded" : "running";
+  }
   if (phase_ == Phase::idle || phase_ == Phase::failed) return "failed";
   if (!resources_owned()) { if (!ticket_.empty()) transport_.cancel(ticket_); phase_ = Phase::failed; return "failed"; }
   if (phase_ == Phase::succeeded) return "succeeded";
@@ -302,12 +355,46 @@ std::string AdapterRecoveryLibraryPort::poll() {
     phase_ = Phase::failed; return "failed";
   }
   try {
+    if (phase_ == Phase::executing &&
+        (current_stage_.at("capability") == "measured_history_retreat_v1" || current_stage_.at("capability") == "measured_history_realign_v1")) {
+      const auto state = environment_.measured_state();
+      const auto &arm = config_.at("arm");
+      const auto n = arm.at("joint_order").size();
+      const bool current = state.is_object() && state.value<Ns>("epoch",-1) == observations_.epoch &&
+        state.contains("t_ns") && state.at("t_ns").is_number_integer() && state.at("t_ns").get<Ns>() >= 0 &&
+        state.at("t_ns").get<Ns>() <= observations_.receipt_ros_ns &&
+        observations_.receipt_ros_ns-state.at("t_ns").get<Ns>() <= static_cast<Ns>(recipe_.max_age_s*1e9) &&
+        state.value("disengaged",false) && state.value("payload_modelled",false) &&
+        state.at("scene_revision") == planning_state_.at("scene_revision") &&
+        vector(state.at("arm_positions"),n) && vector(state.at("arm_velocities"),n);
+      bool bounded = current;
+      if (current) for (std::size_t i = 0; i < n; ++i)
+        bounded = bounded && number(state.at("arm_positions")[i],arm.at("lower")[i],arm.at("upper")[i]) &&
+          std::abs(state.at("arm_velocities")[i].get<double>()) <= arm.at("velocity")[i].get<double>();
+      if (!bounded) { transport_.cancel(ticket_); phase_ = Phase::failed; return "failed"; }
+    }
     const auto reply = transport_.poll(ticket_);
     if (reply.state == ActionState::pending) return "running";
     if (reply.state != ActionState::succeeded) { phase_ = Phase::failed; return "failed"; }
     if (phase_ == Phase::planning) {
-      if (!validate_plan(reply.result)) { phase_ = Phase::failed; return "failed"; }
-      ticket_ = transport_.send(RecoveryBackend::joint_trajectory, config_.at("arm").at("trajectory_action"), reply.result);
+      Json executable = reply.result;
+      if (current_stage_.at("capability") == "measured_history_retreat_v1" || current_stage_.at("capability") == "measured_history_realign_v1") {
+        const auto state = environment_.measured_state();
+        if (!reply.result.value("valid",false) || reply.result.value("trajectory_hash","") != digest(history_plan_) ||
+            !measured_arm_ready(state) || state.at("scene_revision") != planning_state_.at("scene_revision") ||
+            reply.result.at("scene_revision") != planning_state_.at("scene_revision")) { phase_ = Phase::failed; return "failed"; }
+        const auto &start = history_plan_.at("points").front().at("positions");
+        for (std::size_t i = 0; i < start.size(); ++i)
+          if (std::abs(start[i].get<double>()-state.at("arm_positions")[i].get<double>()) > config_.at("arm").at("start_tolerance").get<double>()) {
+            phase_ = Phase::failed; return "failed";
+          }
+        const double elapsed = static_cast<double>(monotonic_ns()-stage_started_monotonic_ns_)/1e9;
+        if (history_plan_.at("points").back().at("time_s").get<double>()+elapsed >= stage_timeout_s_) {
+          phase_ = Phase::failed; return "failed";
+        }
+        executable = history_plan_;
+      } else if (!validate_plan(reply.result)) { phase_ = Phase::failed; return "failed"; }
+      ticket_ = transport_.send(RecoveryBackend::joint_trajectory, config_.at("arm").at("trajectory_action"), executable);
       if (ticket_.empty()) { phase_ = Phase::failed; return "failed"; }
       phase_ = Phase::executing; return "running";
     }
@@ -326,7 +413,15 @@ std::string AdapterRecoveryLibraryPort::poll() {
   } catch (const std::exception &) { phase_ = Phase::failed; return "failed"; }
 }
 bool AdapterRecoveryLibraryPort::quiescent() { return terminal() && resources_owned() && environment_.quiescent(); }
-Json AdapterRecoveryLibraryPort::state_report() const { return environment_.measured_state(); }
+Json AdapterRecoveryLibraryPort::state_report() const {
+  auto report = environment_.measured_state();
+  if (history_enabled_) {
+    if (!report.is_object()) report = Json::object();
+    report["automatic_retreat"] = history_.receipt();
+    report["automatic_retreat"]["history_ready"] = can_begin_episode();
+  }
+  return report;
+}
 bool AdapterRecoveryLibraryPort::prepare_client(const Json &t, const Json &r) { return quiescent() && environment_.prepare_client(t, r); }
 Json AdapterRecoveryLibraryPort::client_acknowledgement() { return environment_.client_acknowledgement(); }
 bool AdapterRecoveryLibraryPort::validate_candidate(const Json &t, const Json &c) { return quiescent() && environment_.validate_candidate(t, c); }

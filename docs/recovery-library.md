@@ -41,6 +41,34 @@ The cloud command queue requires migration `0051_recovery_recipe_requests.sql`.
 
 ## Recipe compilation
 
+For `retreat_checkpoint`, the default template exported by `workflow
+recipe-request` now uses measured history instead of named poses. At recovery
+entry it freezes the receipt-clock reference and the preceding five seconds of
+arm measurements. A settling hold does not move that reference. The arm retraces
+the retained approach backwards, then re-aligns by following the first half
+second of that approach forward. This is an approach-direction alignment;
+object-relative pose correction remains the nominal policy's task after fresh
+observations and gated handback. Gripper commands are never inverted.
+
+The two installed capabilities are `measured_history_retreat_v1` and
+`measured_history_realign_v1`. Named MoveIt/Nav2 checkpoints remain supported for
+existing recipes. Automatic history recipes need no `arm.checkpoints` map.
+They require the bound MoveIt `state_validity_service` to check the entire
+proposed trajectory before dispatch, alongside existing arm limits, ownership,
+payload/disengagement facts and client handback. No scene validation service or
+an incomplete/gapped history blocks execution rather than choosing an invented
+pose. Changes in clock epoch, measured start, scene, ownership or fresh physical
+facts invalidate the frozen path. Measurements and validation are bounded; the
+path is retimed to the arm's velocity/acceleration limits and checked at dense
+waypoints. Sampled collision checks do not prove continuous clearance or
+workcell commissioning.
+
+`automatic_history_retreat_recipe()` supplies the timed hold, automatic retreat,
+automatic alignment and physical/client handback template. Exporting this
+template grants no execution approval. With an observation-only binding,
+`recipe-request` instead exports a machine-readable integration status that
+explicitly states `named_checkpoint_required: false`.
+
 `compile_recovery_recipe()` accepts schema version 1 and kind
 `recovery_action_library`. It validates exact binding and controller identities,
 unique stage IDs, allowlisted action names, implementation SHA-256 syntax, finite

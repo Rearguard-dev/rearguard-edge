@@ -192,10 +192,11 @@ bool LibraryRecoveryController::start_stage() {
   return true;
 }
 bool LibraryRecoveryController::can_begin() const {
-  return observed_ && (state_ == State::idle || (state_ == State::returned && rearmed_));
+  return observed_ && port_.can_begin_episode() && (state_ == State::idle || (state_ == State::returned && rearmed_));
 }
 bool LibraryRecoveryController::begin() {
   if (!can_begin()) return false;
+  if (!port_.begin_episode()) { fail("recovery reference could not be frozen"); return false; }
   state_ = State::running;
   stage_ = 0;
   stable_since_ = rearm_since_ = -1;

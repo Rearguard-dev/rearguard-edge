@@ -3,6 +3,7 @@
 #include <control_msgs/action/follow_joint_trajectory.hpp>
 #include <control_msgs/action/gripper_command.hpp>
 #include <moveit_msgs/action/move_group.hpp>
+#include <moveit_msgs/srv/get_state_validity.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -18,6 +19,7 @@ using Move = moveit_msgs::action::MoveGroup;
 using Follow = control_msgs::action::FollowJointTrajectory;
 using Navigate = nav2_msgs::action::NavigateToPose;
 using Grip = control_msgs::action::GripperCommand;
+using Validity = moveit_msgs::srv::GetStateValidity;
 template <class Fn> void wait_for(Fn fn, const char *message) {
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   while (!fn()) { require(std::chrono::steady_clock::now() < deadline, message); std::this_thread::sleep_for(5ms); }
@@ -29,6 +31,13 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
   executor.add_node(node);
   std::atomic<bool> valid{true}, reject{false}, delay{false};
   std::atomic<int> follow_error{0};
+  std::atomic<bool> collision_free{true};
+  std::atomic<int> checked_states{0};
+  auto validity = node->create_service<Validity>("/test_recovery/check_state_validity",
+    [&](const std::shared_ptr<Validity::Request> request, std::shared_ptr<Validity::Response> response) {
+      if (request->group_name != "piper_arm" || request->robot_state.joint_state.name.size() != 6) valid=false;
+      ++checked_states; response->valid=collision_free.load();
+    });
   std::mutex mutex;
   std::shared_ptr<rclcpp_action::ServerGoalHandle<Follow>> delayed;
   auto move = rclcpp_action::create_server<Move>(node, "/test_recovery/move_action",
@@ -88,7 +97,8 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
     {RecoveryBackend::moveit_plan, "/test_recovery/move_action"},
     {RecoveryBackend::joint_trajectory, "/test_recovery/follow_joint_trajectory"},
     {RecoveryBackend::nav2_pose, "/test_recovery/navigate_to_pose"},
-    {RecoveryBackend::gripper_gap, "/test_recovery/gripper_cmd"}};
+    {RecoveryBackend::gripper_gap, "/test_recovery/gripper_cmd"},
+    {RecoveryBackend::validate_trajectory, "/test_recovery/check_state_validity"}};
   RosRecoveryActionTransport transport(context, endpoints);
   for (const auto &[backend, name] : endpoints)
     wait_for([&] { return transport.available(backend, name); }, "action discovery timed out");
@@ -102,6 +112,20 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
   wait_for([&] { return transport.poll(ticket).state != ActionState::pending; }, "MoveIt result timeout");
   const auto plan = transport.poll(ticket);
   require(plan.state == ActionState::succeeded && plan.result.at("points").size() == 2, "planning result conversion");
+  const Json validation_request={{"trajectory",plan.result},{"trajectory_hash",digest(plan.result)},
+    {"scene_revision","scene-1"},{"group","piper_arm"}};
+  ticket=transport.send(RecoveryBackend::validate_trajectory,endpoints[4].second,validation_request);
+  wait_for([&] { return transport.poll(ticket).state != ActionState::pending; },"history validity timeout");
+  require(transport.poll(ticket).state==ActionState::succeeded && checked_states==2 &&
+    transport.poll(ticket).result.at("trajectory_hash")==digest(plan.result),"every history waypoint must pass validity");
+  collision_free=false;
+  ticket=transport.send(RecoveryBackend::validate_trajectory,endpoints[4].second,validation_request);
+  wait_for([&] { return transport.poll(ticket).state != ActionState::pending; },"history invalidity timeout");
+  require(transport.poll(ticket).state==ActionState::failed,"colliding history accepted");
+  collision_free=true;
+  ticket=transport.send(RecoveryBackend::validate_trajectory,endpoints[4].second,validation_request);
+  transport.cancel(ticket);
+  require(transport.poll(ticket).state==ActionState::cancelled,"read-only history validation cancellation");
   ticket = transport.send(RecoveryBackend::joint_trajectory, endpoints[1].second, plan.result);
   wait_for([&] { return transport.poll(ticket).state != ActionState::pending; }, "trajectory timeout");
   require(transport.poll(ticket).state == ActionState::succeeded, "trajectory result");
@@ -138,6 +162,7 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
           "gripper result conversion");
   require(valid, "ROS goal payload differed from bound request");
   (void)move; (void)follow; (void)nav; (void)grip;
+  (void)validity;
 }
 }
 int main(int argc, char **argv) {

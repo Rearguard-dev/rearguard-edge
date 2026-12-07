@@ -15,8 +15,10 @@ public:
     try {
       const auto manifest = read_json(artifact);
       selected_ = nullptr;
-      if (manifest.value("kind", "") == "recovery_action_library") selected_ = &library_;
-      else if (!manifest.contains("kind") && manifest.contains("ros2_policy")) selected_ = &legacy_;
+      const auto kind = manifest.find("kind");
+      const auto *name = kind == manifest.end() ? nullptr : kind->get_ptr<const Json::string_t *>();
+      if (name && *name == "recovery_action_library") selected_ = &library_;
+      else if (kind == manifest.end() && manifest.contains("ros2_policy")) selected_ = &legacy_;
       return selected_ && selected_->ready() && selected_->prepare(artifact, binding, contract);
     } catch (...) { selected_ = nullptr; return false; }
   }

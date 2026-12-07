@@ -166,6 +166,8 @@ public:
         const auto &adapters = binding.at("recovery_adapters");
         endpoints.emplace_back(RecoveryBackend::joint_trajectory, adapters.at("arm").at("trajectory_action").get<std::string>());
         if (adapters.contains("moveit")) endpoints.emplace_back(RecoveryBackend::moveit_plan, adapters.at("moveit").at("action").get<std::string>());
+        if (adapters.contains("moveit") && adapters.at("moveit").contains("state_validity_service"))
+          endpoints.emplace_back(RecoveryBackend::validate_trajectory, adapters.at("moveit").at("state_validity_service").get<std::string>());
         if (adapters.contains("nav2")) endpoints.emplace_back(RecoveryBackend::nav2_pose, adapters.at("nav2").at("action").get<std::string>());
         if (adapters.contains("tool")) endpoints.emplace_back(RecoveryBackend::gripper_gap, adapters.at("tool").at("action").get<std::string>());
         if (!library_) {
@@ -199,7 +201,7 @@ public:
 std::map<std::string, std::string> installed_recovery_implementations(const fs::path &executable) {
   const auto hash = file_hash(executable);
   std::map<std::string, std::string> result;
-  for (const auto *capability : {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1"})
+  for (const auto *capability : {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1", "measured_history_retreat_v1", "measured_history_realign_v1"})
     result[capability] = digest(Json{{"schema_version", 1}, {"capability", capability}, {"executable_sha256", hash}});
   return result;
 }

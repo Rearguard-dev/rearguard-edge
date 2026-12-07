@@ -58,7 +58,7 @@ public:
     }
   }
   bool ready() const override{return true;}
-  double recovery_cooldown_s() const override { return trigger_policy_.recovery_cooldown_ns / 1e9; }
+  double recovery_cooldown_s() const override { return static_cast<double>(trigger_policy_.recovery_cooldown_ns) / 1e9; }
   void recovery_started(const observation::Observations &v) override {
     recovery_active_ = true;
     triggers_.snooze(v.receipt_ros_ns, trigger_policy_.recovery_cooldown_ns);
@@ -202,7 +202,7 @@ public:
       const auto model=selection_.at("model_id").get<std::string>();
       observation::Detection detection{model,*id,latest_.at("scores").at(*id).at("score").get<double>(),10,5,"experimental_critic",model,false};
       detection.proposition_id=*id;
-      detection.candidate_cooldown_ms=trigger_policy_.candidate_cooldown_ns / 1e6;
+      detection.candidate_cooldown_ms=static_cast<double>(trigger_policy_.candidate_cooldown_ns) / 1e6;
       return detection;
     }
     return std::nullopt;
