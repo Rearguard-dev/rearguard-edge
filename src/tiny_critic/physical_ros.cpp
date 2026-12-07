@@ -1,5 +1,6 @@
 #include "physical.hpp"
 #include "proposition_triggers.hpp"
+#include "trigger_policy.hpp"
 #include "physical_authorization.hpp"
 #include "runtime.hpp"
 #include "worker.hpp"
@@ -36,10 +37,13 @@ class PhysicalAdapter final:public observation::CriticAdapter {
   std::map<std::string,Ns> processed_;
   Ns epoch_=-1,submitted_=-1,processed_epoch_=-1,last_result_=-1,origin_=-1;
   PropositionTriggers triggers_;
+  TriggerPolicy trigger_policy_;
+  bool recovery_active_ = false;
   std::uint64_t inference_submissions_=0;
   Worker worker_; // Join before destroying models and packet state.
 public:
-  PhysicalAdapter(const fs::path &path,Json binding,Json selection):model_(path,binding,selection),binding_(std::move(binding)),selection_(std::move(selection)),bundle_(path) {
+  PhysicalAdapter(const fs::path &path,Json binding,Json selection):model_(path,binding,selection),binding_(std::move(binding)),selection_(std::move(selection)),bundle_(path),trigger_policy_(selection_) {
+    triggers_.configure(trigger_policy_.candidate_cooldown_ns, trigger_policy_.clear_stability_ns);
     require(binding_.value("robot","")==selection_.at("runtime_context").at("embodiment").at("class_id").get<std::string>(),"physical model embodiment differs from live binding");
     for(const auto &topic:binding_.at("topics"))if(topic.value("role","")=="joint_state" || topic.value("role","")=="action")topics_[topic.at("name")]=topic;
     std::size_t states=0,commands=0;
@@ -54,6 +58,15 @@ public:
     }
   }
   bool ready() const override{return true;}
+  double recovery_cooldown_s() const override { return trigger_policy_.recovery_cooldown_ns / 1e9; }
+  void recovery_started(const observation::Observations &v) override {
+    recovery_active_ = true;
+    triggers_.snooze(v.receipt_ros_ns, trigger_policy_.recovery_cooldown_ns);
+  }
+  void recovery_completed(const observation::Observations &v) override {
+    recovery_active_ = false;
+    triggers_.snooze(v.receipt_ros_ns, trigger_policy_.recovery_cooldown_ns);
+  }
   void clear_authorization() override { approvals_ = Json::object(); }
   void clear_deployment_authorization(const std::string &id) override { approvals_.erase(id); }
   bool load(const fs::path &path,const Json &binding,const Json &contract) override {
@@ -173,17 +186,24 @@ public:
     }
     latest_.update({{"inference_submissions",inference_submissions_},{"has_recent_input",recent},{"model_id",selection_.at("model_id")},{"profile_id",selection_.at("profile_id")},
       {"binding_hash",selection_.at("binding_hash")},{"source","experimental_critic"},{"mode","shadow"},{"calibrated",false},
-      {"enforcement_authorized",!approvals_.empty()}, {"enforcement_deployments",approvals_}});
+      {"enforcement_authorized",!approvals_.empty()}, {"enforcement_deployments",approvals_},
+      {"runtime_policy",selection_.value("runtime_policy",Json::object())}});
     if(latest_.value("status","")!="valid")return std::nullopt;
     const Ns result_time=latest_.at("t_ns");if(result_time==last_result_)return std::nullopt;last_result_=result_time;
     for(const auto &[id,score]:latest_.at("scores").items()) {
       const bool known=score.value("valid",false) && !score.at("score").is_null();
-      triggers_.update(id,known,known && score.at("score").get<double>()>=.5,result_time);
+      triggers_.update(id,known,known && trigger_policy_.accepts(score.at("score").get<double>()),result_time);
+    }
+    if (recovery_active_) {
+      triggers_.snooze(result_time, trigger_policy_.recovery_cooldown_ns);
+      return std::nullopt;
     }
     if (const auto id=triggers_.next(result_time)) {
       const auto model=selection_.at("model_id").get<std::string>();
       observation::Detection detection{model,*id,latest_.at("scores").at(*id).at("score").get<double>(),10,5,"experimental_critic",model,false};
-      detection.proposition_id=*id;return detection;
+      detection.proposition_id=*id;
+      detection.candidate_cooldown_ms=trigger_policy_.candidate_cooldown_ns / 1e6;
+      return detection;
     }
     return std::nullopt;
   }

@@ -3,12 +3,12 @@
 
 namespace harness::observation {
 
-enum class RecoveryAction { pause_reobserve, retreat_checkpoint,
+enum class RecoveryAction { pause_reobserve, retreat_checkpoint, realign_checkpoint,
                             reset_end_effector, unload_disengage, halt_until_operator };
 struct RecoveryStage {
   std::string id, capability, implementation_hash, entry, completion;
   RecoveryAction action;
-  double timeout_s = 0;
+  double timeout_s = 0, minimum_duration_s = 0;
   Json parameters;
 };
 struct RecoveryRecipe {

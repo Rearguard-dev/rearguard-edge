@@ -1008,6 +1008,11 @@ void authorization_tests() {
   }
 }
 struct RoutingCritic final : CriticAdapter {
+  double cooldown = 0;
+  int starts = 0, completions = 0;
+  double recovery_cooldown_s() const override { return cooldown; }
+  void recovery_started(const Observations &) override { ++starts; }
+  void recovery_completed(const Observations &) override { ++completions; }
   std::map<std::string, Detection> decisions;
   std::set<std::string> authorized;
   bool ready() const override { return true; }
@@ -1033,6 +1038,31 @@ struct RoutingCritic final : CriticAdapter {
     d.proposition_id = proposition; decisions[id] = d;
   }
 };
+void profile_recovery_cooldown_tests() {
+  Fixture f;
+  const auto alpha = f.deploy(true, "alpha");
+  const auto beta = f.deploy(true, "beta");
+  f.apply("set_proposition_modes", {{"modes", {{"alpha", "online"}, {"beta", "online"}}}});
+  RoutingCritic critic; critic.cooldown = 5;
+  critic.set(alpha, "alpha", .99); critic.set(beta, "beta", .4);
+  std::vector<FakeController *> controllers;
+  ProfileRuntime runtime(f.store, critic, [&] {
+    auto c = std::make_unique<FakeController>(); controllers.push_back(c.get()); return c;
+  });
+  runtime.step({}, -.1);
+  check(runtime.step({}, 0).at("kind") == "recovery_started" && critic.starts == 1,
+        "recovery notifies the source critic to snooze capture");
+  controllers[0]->outcome = "succeeded";
+  check(runtime.step({}, .2).at("kind") == "recovery_completed" && critic.completions == 1,
+        "completion notifies the source critic without suppressing exit evaluation");
+  critic.set(beta, "beta", .99);
+  check(runtime.step({}, 1).is_null() && controllers[1]->begins == 0,
+        "cross-proposition recovery cannot start inside the shared snooze");
+  check(runtime.step({}, 5.19).is_null() && controllers[1]->begins == 0,
+        "snooze lasts five seconds after completion");
+  check(runtime.step({}, 5.21).at("kind") == "recovery_started" && controllers[1]->begins == 1,
+        "fresh eligible evidence can start recovery after snooze");
+}
 void profile_routing_tests() {
   Fixture f;
   const auto alpha = f.deploy(true, "alpha");
@@ -1399,6 +1429,7 @@ int main() {
     handover_tests();
     authorization_tests();
     profile_routing_tests();
+    profile_recovery_cooldown_tests();
     profile_probability_and_isolation_tests();
     profile_replacement_tests();
     profile_failed_route_isolation_test();

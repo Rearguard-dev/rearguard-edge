@@ -221,3 +221,18 @@ The normal ROS-enabled release path now builds this transport too, including its
 mock-server tests in normal and sanitizer checks. `install_runtime_deps.sh` checks
 and installs `ros-jazzy-moveit-msgs` and `ros-jazzy-nav2-msgs`; this supplies the
 protocol libraries, not live planning servers or a commissioned workcell.
+
+## Explicit approach re-alignment
+
+`realign_checkpoint` uses the same qualified `moveit_joint_checkpoint_v1` or
+`nav2_pose_checkpoint_v1` transport as checkpoint retreat, with its own approved
+`checkpoint` parameter and measured completion predicate. MoveIt replans from
+fresh measured state and checks the current scene revision; Nav2 receives the
+approved pose including its orientation and the qualified behavior tree. This is
+a separate stage after retreat, under the same authority acquisition. Neither a
+successful plan nor navigation result establishes task-relative alignment.
+
+For the composite authoring action and timed hold contract, see
+[Retreat and realign](recovery-library.md#retreat-and-realign).
+Live providers must qualify task-relative alignment evidence and target validity;
+dynamic perception-based target correction requires its own qualified adapter.

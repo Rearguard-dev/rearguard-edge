@@ -34,6 +34,11 @@ int main() {
             "persisted admission cannot enter the shadow-only physical runtime");
     require(cache.refresh(offer,download,load).at("status")=="unchanged","same model changed");
     require(downloads==6 && loads==1,"unchanged model downloaded or loaded again");
+    offer["runtime_policy"]={{"candidate_threshold",.9},{"candidate_cooldown_ms",5000},
+      {"recovery_cooldown_ms",5000},{"clear_stability_ms",1000}};
+    require(cache.refresh(offer,download,load).at("status")=="loaded","same-model policy update ignored");
+    require(downloads==6 && loads==2 && cache.active().at("runtime_policy")==offer.at("runtime_policy"),
+            "policy update did not persist or unnecessarily redownloaded model");
     auto newer=offer;newer["model_id"]="physical-"+std::string(64,'b');newer["scope"]="client";
     newer["download"]["sha256"]=std::string(64,'b');
     require(cache.refresh(newer,download,[](const fs::path &,const Json &){return false;}).at("status")=="pending_runtime","failed loader promoted");

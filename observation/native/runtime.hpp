@@ -10,6 +10,7 @@ namespace harness::observation {
 struct Detection {
   std::string detector_id, evidence_class;
   double confidence = 0, before_s = 10, after_s = 5;
+  double candidate_cooldown_ms = 10000;
   std::string source = "trained_critic";
   std::string deployment_id;
   bool deployment_validated = false;
@@ -29,7 +30,8 @@ struct Detection {
             {"after_s", after_s},         {"source", source},
             {"deployment_id", deployment_id},
             {"proposition_id", proposition_id},
-            {"deployment_validated", deployment_validated}};
+            {"deployment_validated", deployment_validated},
+            {"candidate_cooldown_ms", candidate_cooldown_ms}};
   }
 };
 struct ObservationMessage {
@@ -66,6 +68,9 @@ struct CriticAdapter {
   virtual Json telemetry() const { return nullptr; }
   virtual Json evaluate_exit(const Observations &, const Json &) { return nullptr; }
   virtual void clear_authorization() {}
+  virtual double recovery_cooldown_s() const { return 0; }
+  virtual void recovery_started(const Observations &) {}
+  virtual void recovery_completed(const Observations &) {}
 };
 struct ControllerAdapter {
   virtual ~ControllerAdapter() = default;
@@ -118,6 +123,7 @@ class Runtime {
   std::string deployment_content_hash_, enforcement_event_id_;
   Ns enforcement_started_wall_ns_ = 0;
   double deadline_ = 0;
+  double next_recovery_s_ = 0;
   int retries_ = 0;
   bool last_match_ = false;
   bool authority_requested_ = false;
@@ -153,6 +159,7 @@ class ProfileRuntime {
   std::map<std::string, std::unique_ptr<Route>> routes_;
   Json configured_ = nullptr, errors_ = Json::object();
   std::string active_;
+  double next_recovery_s_ = 0;
   bool manually_disabled_ = false;
   Ns retry_after_ns_ = 0;
   std::uint64_t configuration_generation_ = 0;

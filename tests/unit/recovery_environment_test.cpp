@@ -1,6 +1,7 @@
 #include "recovery_environment.hpp"
 #include "recovery_executor.hpp"
 #include "../../src/tiny_critic/physical_authorization.hpp"
+#include "../../src/tiny_critic/trigger_policy.hpp"
 #include "../../include/harness/recovery_client.hpp"
 #include <iostream>
 using namespace harness::observation;
@@ -32,6 +33,12 @@ struct Executor final : ControllerAdapter {
 };
 }
 int main() {
+  harness::tiny::TriggerPolicy policy({{"runtime_policy", {{"candidate_threshold", .9},
+    {"candidate_cooldown_ms", 5000}, {"recovery_cooldown_ms", 5000}, {"clear_stability_ms", 1000}}}});
+  require(!policy.accepts(.603) && !policy.accepts(.90) && policy.accepts(.961), "exclusive ninety percent entry");
+  require(policy.recovery_cooldown_ns == 5000000000LL, "configured recovery cooldown");
+  rejects([] { harness::tiny::TriggerPolicy bad({{"runtime_policy", {{"candidate_threshold", true}}}}); });
+  rejects([] { harness::tiny::TriggerPolicy bad({{"runtime_policy", {{"recovery_cooldown_ms", -1}}}}); });
   Channel channel;
   ChannelRecoveryEnvironment environment(channel);
   Json binding = {{"joint_order", {"j1", "j2"}}, {"command_interface", "position"},

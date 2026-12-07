@@ -138,7 +138,7 @@ bool AdapterRecoveryLibraryPort::validate_stage(const RecoveryStage &stage) cons
     return stage.capability == "operator_halt_v1" && p.is_object() && p.empty();
   if (stage.action == RecoveryAction::pause_reobserve)
     return stage.capability == "pause_condition_v1" && p.is_object() && p.empty();
-  if (stage.action == RecoveryAction::retreat_checkpoint) {
+  if (stage.action == RecoveryAction::retreat_checkpoint || stage.action == RecoveryAction::realign_checkpoint) {
     if (stage.capability == "moveit_joint_checkpoint_v1")
       return exact_keys(p, {"checkpoint"}) && config_.contains("moveit") && p.contains("checkpoint") &&
           p.at("checkpoint").is_string() && config_.at("arm").at("checkpoints").contains(p.at("checkpoint").get<std::string>()) &&
@@ -191,7 +191,8 @@ bool AdapterRecoveryLibraryPort::start(const RecoveryStage &stage) {
   const auto approved = std::find_if(recipe_.stages.begin(), recipe_.stages.end(), [&](const RecoveryStage &s) {
     return s.id == stage.id && s.action == stage.action && s.capability == stage.capability &&
            s.implementation_hash == stage.implementation_hash && s.parameters == stage.parameters &&
-           s.entry == stage.entry && s.completion == stage.completion && s.timeout_s == stage.timeout_s;
+           s.entry == stage.entry && s.completion == stage.completion && s.timeout_s == stage.timeout_s &&
+           s.minimum_duration_s == stage.minimum_duration_s;
   });
   if (approved == recipe_.stages.end()) return false;
   stage_started_monotonic_ns_ = monotonic_ns();

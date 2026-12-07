@@ -121,6 +121,30 @@ bundle contract. It is a diagnostic interchange, not a replacement for MCAP.
 Both inference backends are opt-in. The default edge build still compiles and
 tests the new tensor, preprocessing, and worker code without either SDK.
 
+## Profile trigger settings
+
+The authenticated model delivery includes `runtime_policy` from the assigned
+profile's `configuration.critic_runtime_policy`. Settings survive model
+replacement and participate in the edge cache identity, so changing them
+reloads the observer even when the weights are unchanged. Existing profiles
+without settings retain their previous trigger defaults.
+
+```json
+{"candidate_threshold":0.9,"candidate_cooldown_ms":5000,
+ "recovery_cooldown_ms":5000,"clear_stability_ms":1000}
+```
+
+Candidate scores must be strictly above the threshold. A continuous positive
+produces one candidate; rearming requires known clear scores for the specified
+stability interval. Missing evidence never rearms an incident. Crossings
+suppressed during a configured cooldown do not queue delayed alerts.
+
+An approved recovery suppresses candidate captures while it owns authority.
+Scoring and recovery exit evaluation continue. After successful handback,
+capture and cross-proposition recovery dispatch snooze for the configured
+recovery cooldown. This setting grants no recovery authority: an exact approved
+bundle, workcell binding and ready executor remain required.
+
 ## Remaining acceptance work
 
 The live proposition bank now creates review candidates, but remains shadow

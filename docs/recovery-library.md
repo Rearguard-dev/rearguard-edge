@@ -54,7 +54,8 @@ Each stage has a typed action plus a capability-specific parameter object:
 | Action name | Required integration responsibility |
 | --- | --- |
 | `pause_reobserve` | Preserve the approved hold/tool state and refresh observations. |
-| `retreat_checkpoint` | Use the qualified MoveIt/Nav2 adapter and approved checkpoint; establish disengagement before free-space motion. |
+| `retreat_checkpoint` | Checkpoint motion primitive within the halt, retreat and re-align recipe; establish disengagement before free-space motion. |
+| `realign_checkpoint` | Separate qualified MoveIt/Nav2 motion to an approved corrected approach target; verify measured position and orientation before handback. |
 | `reset_end_effector` | Execute an explicit supported operation with payload/support requirements and device acknowledgement. |
 | `unload_disengage` | Execute a qualified contact exit using the required feedback and bounded robot/tool controls. |
 
@@ -211,3 +212,49 @@ operator-release protocol or replace the independent robot watchdog.
 Profile authoring exposes all five action identities as drafts. Selecting one
 is not recipe compilation or activation. Existing exact binding, validation,
 approval and commissioning requirements still apply, including to operator halt.
+
+## Retreat and realign
+
+The authoring action `retreat_checkpoint` is displayed as **Retreat and realign**. Newly authored recipes opt into this behavior with the top-level
+`recovery_action: retreat_checkpoint` field. The compiler requires this order:
+
+1. `pause_reobserve` using `pause_condition_v1`, empty parameters, and a positive
+   `minimum_duration_ms` (at most 60000 and strictly below stage `timeout_ms`).
+   The adapter establishes quiescent hold before the delay begins. It retains
+   payload/tool state. The executor polls the hold throughout the delay and
+   requires fresh measured completion evidence afterward.
+2. Optional qualified `unload_disengage` stages for constrained contact.
+3. One `retreat_checkpoint` stage with a qualified MoveIt or Nav2 checkpoint.
+4. One or more separate `realign_checkpoint` stages with qualified MoveIt or Nav2
+   targets and measured alignment predicates.
+
+For example, the stage-specific parts of an approved recipe can be:
+
+| Stage | Action | Capability | Parameters | Additional field | Measured completion |
+| --- | --- | --- | --- | --- | --- |
+| halt | `pause_reobserve` | `pause_condition_v1` | `{}` | `minimum_duration_ms: 2000` | `stopped_and_retained` |
+| retreat | `retreat_checkpoint` | `moveit_joint_checkpoint_v1` | `{"checkpoint":"pre_approach"}` | | `checkpoint_reached` |
+| align | `realign_checkpoint` | `moveit_joint_checkpoint_v1` | `{"checkpoint":"corrected_approach"}` | | `approach_pose_and_angle_valid` |
+
+Two seconds is illustrative, not a robot default. Each stage still requires its
+own ID, implementation hash, entry predicate and timeout. Delay is included in
+its stage budget. Use `nav2_pose_checkpoint_v1` for an explicitly bound base pose,
+or multiple alignment stages for separately owned base and arm resources.
+
+Re-alignment is an explicit module, not an inference from checkpoint arrival.
+The current native adapters support approved joint-vector or base-pose targets.
+The workcell provider must reobserve the task geometry, synchronize scene/payload
+state, and supply predicates covering relative position, orientation/angle of
+attack, uncertainty, clearance and stopped velocity. A static target is qualified
+only while those observations establish its validity. Dynamic visual alignment
+needs a separately implemented and qualified capability; the native adapter does
+not synthesize a corrected target from images or mutate an approved checkpoint.
+Unknown alignment or a stale target prevents completion and automatic resume.
+
+The existing critic exit gate, stable physical readiness, nominal queue
+invalidation, fresh candidate acknowledgement and confirmed authority transfer
+remain mandatory. The client continues from the corrected state. No task retry
+is dispatched by the recovery executor. Failure or timeout follows the existing
+hold/fallback path. Existing unmarked approved recipes retain their old primitive
+semantics; rename alone does not upgrade a deployed artifact. Adoption requires a
+new exact-hash recipe validation, approval and workcell commissioning.

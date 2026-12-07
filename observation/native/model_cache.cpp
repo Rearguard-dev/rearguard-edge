@@ -11,6 +11,7 @@ Json identity(const Json &r) {
   return {{"profile_id",r.at("profile_id")},{"binding_hash",r.at("binding_hash")},
           {"active_proposition_ids",r.at("active_proposition_ids")},{"mode",r.at("mode")},
           {"runtime_context",r.value("runtime_context",Json(nullptr))},
+          {"runtime_policy",r.value("runtime_policy",Json::object())},
           {"enforcement_authorized",false}};
 }
 }

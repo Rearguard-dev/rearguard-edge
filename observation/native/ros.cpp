@@ -513,9 +513,12 @@ class Observer {
       required_text(detection.at(key), key);
     const auto key = encoded(
         Json::array({detection["detector_id"], detection["evidence_class"]}));
+    const auto cooldown_ms = detection.value("candidate_cooldown_ms", 10000.0);
+    require(std::isfinite(cooldown_ms) && cooldown_ms >= 0 && cooldown_ms <= 60000,
+            "invalid candidate cooldown");
     require(!detection_marks_.contains(key) ||
-                *evidence_.now - detection_marks_[key] >= 10000000000LL,
-            "candidate detector is in its ten-second ROS cooldown");
+                *evidence_.now - detection_marks_[key] >= static_cast<Ns>(cooldown_ms * 1e6),
+            "candidate detector is in its ROS cooldown");
     auto canonical_detection = detection;
     canonical_detection["before_s"] = 10.0;
     canonical_detection["after_s"] = 5.0;

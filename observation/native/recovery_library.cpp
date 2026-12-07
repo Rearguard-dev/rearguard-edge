@@ -28,7 +28,7 @@ bool finite_command(const Json &value) {
 RecoveryRecipe compile_recovery_recipe(const Json &manifest, const Json &binding,
                                        const Json &contract) {
   keys(manifest, {"schema_version", "kind", "id", "version", "binding_hash",
-                  "controller_id", "stages", "handback", "rearm_predicate"});
+                  "controller_id", "stages", "handback", "rearm_predicate", "recovery_action"});
   require(manifest.at("schema_version") == 1 &&
               manifest.at("kind") == "recovery_action_library",
           "unsupported recovery recipe schema");
@@ -58,13 +58,14 @@ RecoveryRecipe compile_recovery_recipe(const Json &manifest, const Json &binding
   double total_s = result.handback_timeout_s;
   for (const auto &stage : stages) {
     keys(stage, {"id", "action", "capability", "implementation_hash", "parameters",
-                 "entry_predicate", "completion_predicate", "timeout_ms"});
+                 "entry_predicate", "completion_predicate", "timeout_ms", "minimum_duration_ms"});
     RecoveryStage s;
     s.id = required_text(stage.at("id"), "stage.id");
     require(ids.insert(s.id).second, "duplicate recovery stage id");
     const auto action = stage.at("action").get<std::string>();
     if (action == "pause_reobserve") s.action = RecoveryAction::pause_reobserve;
     else if (action == "retreat_checkpoint") s.action = RecoveryAction::retreat_checkpoint;
+    else if (action == "realign_checkpoint") s.action = RecoveryAction::realign_checkpoint;
     else if (action == "reset_end_effector") s.action = RecoveryAction::reset_end_effector;
     else if (action == "unload_disengage") s.action = RecoveryAction::unload_disengage;
     else if (action == "halt_until_operator") {
@@ -82,8 +83,32 @@ RecoveryRecipe compile_recovery_recipe(const Json &manifest, const Json &binding
     s.parameters = stage.at("parameters");
     require(s.parameters.is_object(), "stage parameters must be an object");
     s.timeout_s = seconds(stage.at("timeout_ms"), 1, 300000);
+    if (stage.contains("minimum_duration_ms")) {
+      require(s.action == RecoveryAction::pause_reobserve, "only a pause can have a settling delay");
+      s.minimum_duration_s = seconds(stage.at("minimum_duration_ms"), 1, 60000);
+      require(s.minimum_duration_s < s.timeout_s, "settling delay must fit stage timeout");
+    }
     total_s += s.timeout_s;
     result.stages.push_back(std::move(s));
+  }
+  if (manifest.contains("recovery_action")) {
+    require(manifest.at("recovery_action") == "retreat_checkpoint",
+            "unsupported composite recovery action");
+    // Existing immutable recipes retain their semantics. Newly authored composite
+    // recipes explicitly opt into the stronger halt/retreat/alignment contract.
+    const auto &steps = result.stages;
+    require(steps.size() >= 3 && steps.front().action == RecoveryAction::pause_reobserve &&
+                steps.front().capability == "pause_condition_v1" && steps.front().minimum_duration_s > 0,
+            "halt/retreat/re-align requires an initial timed hold");
+    std::size_t next = 1;
+    while (next < steps.size() && steps[next].action == RecoveryAction::unload_disengage) ++next;
+    require(next < steps.size() && steps[next].action == RecoveryAction::retreat_checkpoint,
+            "halt/retreat/re-align requires checkpoint retreat after hold/disengagement");
+    ++next;
+    require(next < steps.size(), "checkpoint retreat must be followed by explicit re-alignment");
+    for (; next < steps.size(); ++next)
+      require(steps[next].action == RecoveryAction::realign_checkpoint,
+              "only explicit re-alignment may follow composite retreat");
   }
   const auto timeout_s = seconds(contract.at("timeout_ms"), 1, 300000);
   require(total_s <= timeout_s, "stage and handback budgets exceed approved timeout");
@@ -188,7 +213,7 @@ std::string LibraryRecoveryController::poll() {
     return "succeeded";
   if (state_ != State::running) return "failed";
   if (now_ >= stage_deadline_) { fail("stage timeout"); return "failed"; }
-  if (!action_completed_) {
+  if (!action_completed_ || recipe_.stages.at(stage_).action == RecoveryAction::pause_reobserve) {
     const auto outcome = port_.poll();
     if (outcome == "failed" || (outcome != "running" && outcome != "succeeded")) {
       fail("stage execution failed"); return "failed";
@@ -197,7 +222,8 @@ std::string LibraryRecoveryController::poll() {
   }
   const auto &s = recipe_.stages.at(stage_);
   const auto completion = port_.test(s.completion);
-  if (!action_completed_ || !evidence(completion) || completion.t_ns < stage_started_ns_)
+  if (!action_completed_ || !evidence(completion) || completion.t_ns < stage_started_ns_ ||
+      observations_.receipt_ros_ns - stage_started_ns_ < static_cast<Ns>(s.minimum_duration_s * 1e9))
     return "running";
   report_["stages"].push_back({{"id", s.id}, {"outcome", "completed"},
                                {"epoch", observations_.epoch},

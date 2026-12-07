@@ -39,7 +39,7 @@ struct Port final : RecoveryLibraryPort {
   bool ready() const override { return true; }
   bool configure(const RecoveryRecipe &recipe, const Json &, const Json &) override {
     for (const auto &stage : recipe.stages)
-      if (stage.capability != "qualified_mock_v1") return false;
+      if (stage.capability != "qualified_mock_v1" && stage.capability != "pause_condition_v1") return false;
     return supported;
   }
   void observe(const Observations &value) override { observations = value; }
@@ -255,6 +255,61 @@ void failure_tests() {
   }
 }
 } // namespace
+void halt_retreat_realign_test() {
+  Fixture f;
+  f.manifest["recovery_action"] = "retreat_checkpoint";
+  auto halt = f.manifest["stages"][0];
+  halt["capability"] = "pause_condition_v1";
+  halt["minimum_duration_ms"] = 2000;
+  halt["timeout_ms"] = 2500;
+  auto retreat = f.manifest["stages"][3];
+  auto align = retreat;
+  align["id"] = "align";
+  align["action"] = "realign_checkpoint";
+  f.manifest["stages"] = Json::array({halt, retreat, align});
+  const auto invalid = [&](const auto &edit) {
+    auto manifest = f.manifest; edit(manifest);
+    rejects([&] { compile_recovery_recipe(manifest, f.binding, f.contract); });
+  };
+  invalid([](Json &m) { m["stages"][0].erase("minimum_duration_ms"); });
+  invalid([](Json &m) { m["stages"][0]["minimum_duration_ms"] = 2500; });
+  invalid([](Json &m) { m["stages"][0]["minimum_duration_ms"] = -1; });
+  invalid([](Json &m) { m["stages"].erase(2); });
+  invalid([](Json &m) { m["stages"][2]["action"] = "pause_reobserve"; });
+  invalid([](Json &m) { m["stages"][1]["minimum_duration_ms"] = 100; });
+  {
+    Fixture interrupted;
+    interrupted.manifest = f.manifest;
+    check(interrupted.prepare(), "timed hold prepares for interruption test");
+    interrupted.tick(1);
+    check(interrupted.controller.begin(), "interrupted hold acquires authority");
+    interrupted.tick(1.1);
+    check(interrupted.controller.poll() == "running", "hold first acknowledges quiescence");
+    interrupted.port.outcome = "failed";
+    interrupted.tick(1.2);
+    check(interrupted.controller.poll() == "failed" && interrupted.port.starts == 1,
+          "lost hold is detected throughout settling delay without starting retreat");
+  }
+  check(f.prepare(), "halt/retreat/re-align prepares");
+  f.tick(1);
+  check(f.controller.begin(), "composite acquires once");
+  f.tick(2.99);
+  check(f.controller.poll() == "running" && f.port.starts == 1,
+        "no retreat before configured two-second hold");
+  f.tick(3.0);
+  check(f.controller.poll() == "running" && f.port.starts == 2, "retreat follows timed hold");
+  f.tick(3.1);
+  check(f.controller.poll() == "running" && f.port.starts == 3, "alignment follows measured retreat");
+  f.port.completion = false;
+  f.tick(3.2);
+  check(f.controller.poll() == "running", "motion success alone cannot establish alignment");
+  check(!f.controller.resume() && f.authority.releases == 0, "no resume before verified alignment");
+  f.port.completion = true;
+  f.tick(3.3);
+  check(f.controller.poll() == "succeeded", "fresh measured alignment completes recipe");
+  check(f.authority.acquisitions == 1 && f.authority.locked && f.authority.releases == 0,
+        "completion still requires normal physical/client handback");
+}
 void operator_halt_test() {
   Fixture f;
   f.manifest["stages"] = Json::array({f.manifest["stages"][0]});
@@ -275,7 +330,7 @@ void operator_halt_test() {
 int main() {
   operator_halt_test();
   try {
-    schema_tests(); handback_tests(); failure_tests();
+    halt_retreat_realign_test(); schema_tests(); handback_tests(); failure_tests();
     std::cout << checks << " recovery library checks passed\n";
     return 0;
   } catch (const std::exception &error) {

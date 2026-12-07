@@ -310,6 +310,24 @@ int main() {
       f.environment.contact_stopped = true;
       check(f.port.cancel("test"), "settled contact cancellation can confirm hold");
     });
+    each_arm([](Fixture &f) {
+      f.manifest["stages"][1]["action"] = "realign_checkpoint";
+      f.binding["recovery_adapters"]["arm"]["checkpoints"]["corrected_approach"] = std::vector<double>(f.joints.size(), 0.2);
+      f.manifest["stages"][1]["parameters"]["checkpoint"] = "corrected_approach";
+      f.start_moveit();
+      check(f.transport.sent.back().request.at("goal") == std::vector<double>(f.joints.size(), 0.2),
+            "re-alignment plans to its separately approved corrected pose");
+    });
+    each_arm([](Fixture &f) {
+      f.manifest["stages"] = Json::array();
+      f.add("realign_checkpoint", "nav2_pose_checkpoint_v1", {{"checkpoint", "corrected_heading"}});
+      f.binding["recovery_adapters"]["nav2"] = {{"action", "/rearguard_base/navigate_to_pose"}, {"resource", "base"},
+        {"frame", "map"}, {"behavior_tree", "/qualified/no_retry.xml"},
+        {"checkpoints", {{"corrected_heading", {0, 0, 0, 0, 0, 1, 0}}}}};
+      check(f.configure() && f.port.start(f.recipe.stages[0]), "Nav2 re-alignment binds and starts");
+      check(f.transport.sent.back().request.at("pose") == Json({0, 0, 0, 0, 0, 1, 0}),
+            "Nav2 re-alignment preserves approved corrected orientation");
+    });
     operator_halt_adapter_tests();
     movement_tests(); binding_tests(); cancellation_tests(); tool_and_base_tests(); composition_tests();
     std::cout << checks << " multi-arm recovery adapter checks passed\n"; return 0;

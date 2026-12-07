@@ -265,6 +265,8 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
           return fallback("nominal reentry not acknowledged");
         authority_requested_ = false;
         status = "nominal";
+        next_recovery_s_ = now + critic_.recovery_cooldown_s();
+        critic_.recovery_completed(observations);
         auto result = event("recovery_completed");
         record_enforcement("completed", result, true);
         return result;
@@ -301,7 +303,7 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
         detection->confidence >= contract_["confidence_min"].get<double>();
     const bool rising = match && !last_match_;
     last_match_ = match;
-    if (rising) {
+    if (rising && now >= next_recovery_s_) {
       if (!controller_.can_begin())
         return fallback("recovery entry not ready or incident not rearmed");
       recovery_episode_id_ = "episode-" + unique_id();
@@ -309,6 +311,8 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
       if (!controller_.begin())
         return fallback("recovery authority not acknowledged");
       status = "recovering";
+      next_recovery_s_ = now + critic_.recovery_cooldown_s();
+      critic_.recovery_started(observations);
       exit_gate_.reset();
       controller_completed_ = false;
       recovery_started_receipt_ns_ = observations.receipt_ros_ns;
@@ -340,6 +344,9 @@ public:
     return source_.load(path, binding, contract);
   }
   void clear_authorization() override { source_.clear_deployment_authorization(deployment_); }
+  double recovery_cooldown_s() const override { return source_.recovery_cooldown_s(); }
+  void recovery_started(const Observations &v) override { source_.recovery_started(v); }
+  void recovery_completed(const Observations &v) override { source_.recovery_completed(v); }
   std::optional<Detection> current(const Observations &v) { return source_.evaluate_for_deployment(v, deployment_); }
   std::optional<Detection> evaluate(const Observations &v) override { return evaluate_for_enforcement(v); }
   std::optional<Detection> evaluate_for_enforcement(const Observations &v) override {
@@ -496,7 +503,9 @@ Json ProfileRuntime::step_impl(const Observations &observations, double now, boo
     }
     const auto result = active.runtime.step(observations, now, fresh);
     status = active.runtime.status;
-    if (status == "nominal") active_.clear();
+    if (status == "nominal") {
+      active_.clear(); next_recovery_s_ = now + critic_.recovery_cooldown_s();
+    }
     return result;
   }
   if (!fresh || !std::isfinite(now)) return fallback("observations or clock stale");
@@ -507,7 +516,7 @@ Json ProfileRuntime::step_impl(const Observations &observations, double now, boo
     const auto d = route->judge(observations, id, fresh);
     // Observe every preloaded executor so readiness/rearm evidence stays current.
     route->controller->observe(observations, now);
-    if (route->pending && route->controller->can_begin() && d && d->confidence > highest) {
+    if (now >= next_recovery_s_ && route->pending && route->controller->can_begin() && d && d->confidence > highest) {
       selected = id; highest = d->confidence;
     }
   }
@@ -519,6 +528,7 @@ Json ProfileRuntime::step_impl(const Observations &observations, double now, boo
     if (id == selected && !result.is_null()) transition = result;
     if (route->runtime.snapshot().at("authority_retained") == true) {
       route->pending = false; route->fired = true; active_ = id; status = route->runtime.status;
+      next_recovery_s_ = now + critic_.recovery_cooldown_s();
       break;
     }
   }
