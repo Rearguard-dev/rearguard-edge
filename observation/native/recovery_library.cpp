@@ -1,4 +1,5 @@
 #include "recovery_library.hpp"
+#include "execution_binding.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -33,8 +34,9 @@ RecoveryRecipe compile_recovery_recipe(const Json &manifest, const Json &binding
               manifest.at("kind") == "recovery_action_library",
           "unsupported recovery recipe schema");
   require(manifest.at("binding_hash") == digest(binding), "recipe binding mismatch");
+  const auto execution = resolve_execution_binding(binding,contract);
   require(manifest.at("controller_id") == contract.at("controller_id") &&
-              manifest.at("controller_id") == binding.at("recovery_controller").at("id"),
+              manifest.at("controller_id") == execution.at("recovery_controller").at("id"),
           "recipe controller mismatch");
   require(contract.at("retry_budget") == 0,
           "library recipes require zero implicit retries");

@@ -1,5 +1,6 @@
 #include "recovery_environment.hpp"
 #include "recovery_executor.hpp"
+#include "execution_binding.hpp"
 #include "../../src/tiny_critic/physical_authorization.hpp"
 #include "../../src/tiny_critic/trigger_policy.hpp"
 #include "../../include/harness/recovery_client.hpp"
@@ -59,6 +60,33 @@ int main() {
     {"state_revision", "r1"}, {"quiescent", true}, {"nominal_positions", {0., 0.}},
     {"predicates", {{"ready", {{"observable", true}, {"satisfied", true}}}}}};
   channel.measured = {state, monotonic_ns()};
+  {
+    auto input = binding;
+    Json overlay = {{"schema_version",1}};
+    for (const auto *key : {"controller_manager","nominal_controller","recovery_controller","fallback_controller",
+                           "recovery_adapters","recovery_environment"}) {
+      overlay[key] = input.value(key,Json::object()); input.erase(key);
+    }
+    const Json contract = {{"execution_binding",overlay},{"execution_binding_hash",digest(overlay)}};
+    check(resolve_execution_binding(input,contract).at("recovery_adapters") == binding.at("recovery_adapters"));
+    check(resolve_execution_binding(input,contract).at("joint_order") == input.at("joint_order"));
+    auto bad = contract; bad["execution_binding_hash"] = "wrong";
+    rejects([&] { resolve_execution_binding(input,bad); });
+    bad = contract; bad["execution_binding"]["topics"] = Json::array();
+    bad["execution_binding_hash"] = digest(bad.at("execution_binding"));
+    rejects([&] { resolve_execution_binding(input,bad); });
+    Channel overlay_channel; ChannelRecoveryEnvironment overlay_environment(overlay_channel);
+    check(overlay_environment.configure(recipe,input,contract));
+    auto input_state = state; input_state["binding_hash"] = digest(input);
+    input_state["execution_binding_hash"] = digest(overlay);
+    overlay_channel.measured = {input_state,monotonic_ns()};
+    overlay_environment.observe(observations);
+    check(overlay_environment.test("ready").satisfied);
+    input_state["execution_binding_hash"] = "wrong";
+    overlay_channel.measured = {input_state,monotonic_ns()};
+    overlay_environment.observe(observations);
+    check(!overlay_environment.test("ready").observable);
+  }
   environment.observe(observations);
   check(environment.test("ready").satisfied); check(!environment.test("missing").observable);
   auto wrong = state; wrong["epoch"] = 2; channel.measured.payload = wrong; environment.observe(observations); check(!environment.quiescent());

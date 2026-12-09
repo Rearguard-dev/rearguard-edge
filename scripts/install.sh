@@ -143,6 +143,13 @@ mkdir -p "$INSTALL_DIR"
 rm -rf "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$INSTALL_DIR/include" "$INSTALL_DIR/share"
 cp -r "$EXTRACTED_ROOT/." "$INSTALL_DIR/"
 
+step "Installing packaged recovery integrations"
+python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR" \
+  || err "could not install packaged recovery integrations"
+python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR" --check \
+  || err "recovery integration verification failed"
+okay "Recovery adapters and policy bridge are installed"
+
 RUNTIME_CONTRACT="$INSTALL_DIR/share/harness/runtime/edge-runtime.json"
 [ -r "$RUNTIME_CONTRACT" ] || err "release is missing its edge runtime contract"
 

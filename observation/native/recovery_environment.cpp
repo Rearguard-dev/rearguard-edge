@@ -1,4 +1,5 @@
 #include "recovery_environment.hpp"
+#include "execution_binding.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -11,13 +12,15 @@ bool numbers(const Json &v, std::size_t n) {
   });
 }
 }
-bool ChannelRecoveryEnvironment::configure(const RecoveryRecipe &recipe, const Json &binding, const Json &) {
+bool ChannelRecoveryEnvironment::configure(const RecoveryRecipe &recipe, const Json &binding, const Json &contract) {
   configured_ = observed_ = false;
   context_sent_monotonic_ns_ = -1;
   measured_ = {}; acknowledgement_ = {};
   transaction_ = staged_ = committed_ = contact_ = nullptr;
   try {
-    config_ = binding.at("recovery_environment"); binding_ = binding;
+    const auto execution = resolve_execution_binding(binding,contract);
+    execution_hash_ = contract.value("execution_binding_hash", std::string());
+    config_ = execution.at("recovery_environment"); binding_ = binding;
     require(config_.at("schema_version") == 1, "unsupported recovery environment");
     required_text(config_.at("provider_id"), "recovery environment provider");
     const auto predicates = config_.at("predicate_ids").get<std::set<std::string>>();
@@ -32,7 +35,7 @@ bool ChannelRecoveryEnvironment::configure(const RecoveryRecipe &recipe, const J
     }
     for (const auto &stage : recipe.stages) {
       const auto kind = stage.capability == "nav2_pose_checkpoint_v1" ? "nav2" : stage.capability == "gripper_gap_v1" ? "tool" : "arm";
-      const auto id = binding.at("recovery_adapters").at(kind).at("resource").get<std::string>();
+      const auto id = execution.at("recovery_adapters").at(kind).at("resource").get<std::string>();
       require(config_.at("resources").contains(id), "recovery resource has no ownership query");
     }
     const auto n = binding.at("joint_order").size();
@@ -43,9 +46,13 @@ bool ChannelRecoveryEnvironment::configure(const RecoveryRecipe &recipe, const J
     for (std::size_t i = 0; i < n; ++i)
       require(config_.at("command_lower")[i].get<double>() < config_.at("command_upper")[i].get<double>(), "invalid nominal limits");
     max_age_s_ = recipe.max_age_s;
-    configured_ = channel_.configure(config_, binding);
+    configured_ = channel_.configure(config_, execution);
     return configured_;
   } catch (...) { return false; }
+}
+bool ChannelRecoveryEnvironment::send(Json message) {
+  if (!execution_hash_.empty()) message["execution_binding_hash"] = execution_hash_;
+  return channel_.send(message);
 }
 void ChannelRecoveryEnvironment::observe(const Observations &value) {
   if (observed_ && (value.epoch != observations_.epoch || value.receipt_ros_ns < observations_.receipt_ros_ns)) {
@@ -58,7 +65,7 @@ void ChannelRecoveryEnvironment::observe(const Observations &value) {
   observed_ = configured_ && value.receipt_ros_ns >= 0;
   const auto monotonic = monotonic_ns();
   if (observed_ && (context_sent_monotonic_ns_ < 0 || monotonic-context_sent_monotonic_ns_ >= 1000000000LL)) {
-    if (channel_.send({{"schema_version", 1}, {"kind", "observation_context"}, {"binding_hash", digest(binding_)},
+    if (send({{"schema_version", 1}, {"kind", "observation_context"}, {"binding_hash", digest(binding_)},
                       {"provider_id", config_.at("provider_id")}, {"epoch", value.epoch}, {"t_ns", value.receipt_ros_ns}}))
       context_sent_monotonic_ns_ = monotonic;
   }
@@ -81,7 +88,8 @@ Json ChannelRecoveryEnvironment::fresh(const RecoveryChannelMessage &message) co
     const auto now = monotonic_ns();
     if (!configured_ || !observed_ || !v.is_object() || message.received_monotonic_ns < 0 ||
         message.received_monotonic_ns > now || now - message.received_monotonic_ns > static_cast<Ns>(max_age_s_ * 1e9) ||
-        v.at("binding_hash") != digest(binding_) || v.at("provider_id") != config_.at("provider_id") ||
+        v.at("binding_hash") != digest(binding_) ||
+        (!execution_hash_.empty() && v.value("execution_binding_hash",std::string()) != execution_hash_) || v.at("provider_id") != config_.at("provider_id") ||
         v.at("epoch") != observations_.epoch || !v.at("t_ns").is_number_integer()) return nullptr;
     const Ns stamp = v.at("t_ns");
     if (stamp < 0 || stamp > observations_.receipt_ros_ns || observations_.receipt_ros_ns - stamp > static_cast<Ns>(max_age_s_ * 1e9)) return nullptr;
@@ -116,7 +124,7 @@ bool ChannelRecoveryEnvironment::quiescent() const {
 bool ChannelRecoveryEnvironment::prepare_client(const Json &transaction, const Json &report) {
   if (!quiescent() || !resources_owned()) return false;
   transaction_ = transaction; staged_ = committed_ = nullptr;
-  return channel_.send({{"schema_version", 1}, {"kind", "prepare"}, {"binding_hash", digest(binding_)},
+  return send({{"schema_version", 1}, {"kind", "prepare"}, {"binding_hash", digest(binding_)},
                         {"transaction", transaction}, {"report", report}});
 }
 Json ChannelRecoveryEnvironment::client_acknowledgement() {
@@ -147,14 +155,14 @@ bool ChannelRecoveryEnvironment::commit_candidate(const Json &transaction) {
   if (!staged_.is_object() || !validate_candidate(transaction, staged_.at("command"))) return false;
   committed_ = transaction;
   // The candidate remains gated. Only confirmed authority transfer opens it.
-  return channel_.send({{"schema_version", 1}, {"kind", "commit"}, {"binding_hash", digest(binding_)}, {"transaction", transaction}});
+  return send({{"schema_version", 1}, {"kind", "commit"}, {"binding_hash", digest(binding_)}, {"transaction", transaction}});
 }
 void ChannelRecoveryEnvironment::handback_confirmed(const Json &transaction) {
   if (transaction == committed_ && !transaction.is_null())
-    (void)channel_.send({{"schema_version", 1}, {"kind", "authority_transferred"}, {"binding_hash", digest(binding_)}, {"transaction", transaction}});
+    (void)send({{"schema_version", 1}, {"kind", "authority_transferred"}, {"binding_hash", digest(binding_)}, {"transaction", transaction}});
 }
 bool ChannelRecoveryEnvironment::cancel(const std::string &reason) {
-  const bool sent = channel_.send({{"schema_version", 1}, {"kind", "cancel"}, {"binding_hash", digest(binding_)}, {"transaction", transaction_},
+  const bool sent = send({{"schema_version", 1}, {"kind", "cancel"}, {"binding_hash", digest(binding_)}, {"transaction", transaction_},
     {"contact_request_id", contact_.is_object() ? contact_.at("request_id") : Json(nullptr)}, {"reason", reason}});
   transaction_ = staged_ = committed_ = nullptr;
   return sent;
@@ -178,7 +186,7 @@ bool ChannelRecoveryEnvironment::start_contact(const RecoveryStage &stage) {
         !std::isfinite(force) || force < 0 || force > stage.parameters.at("max_force_n").get<double>()) return false;
     contact_ = {{"request_id", unique_id()}, {"started_ns", observations_.receipt_ros_ns},
       {"parameters", stage.parameters}, {"procedure_implementation_hash", qualified.at("implementation_hash")}};
-    const bool sent = channel_.send({{"schema_version", 1}, {"kind", "execute_contact_exit"}, {"binding_hash", digest(binding_)},
+    const bool sent = send({{"schema_version", 1}, {"kind", "execute_contact_exit"}, {"binding_hash", digest(binding_)},
       {"operation", contact_}, {"epoch", observations_.epoch}, {"timeout_s", stage.timeout_s}});
     if (!sent) contact_ = nullptr;
     return sent;

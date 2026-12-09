@@ -800,6 +800,16 @@ void recipe_workflow_tests() {
   const auto job = f.apply("request_recipe", {{"failure_id", legacy["failure_id"]}});
   check(job["status"] == "awaiting_recipe_validation" && !job.contains("requested_model"),
         "recipe request must not invoke generation");
+  Json execution = {{"schema_version",1}};
+  for (const auto *key : {"controller_manager","nominal_controller","recovery_controller","fallback_controller",
+                         "recovery_adapters","recovery_environment"})
+    execution[key] = f.binding.value(key,Json::object());
+  const auto control_job = f.apply("request_recipe", {{"failure_id",legacy["failure_id"]},
+    {"execution_binding",execution},{"execution_binding_hash",digest(execution)}});
+  check(control_job.at("binding_hash") == job.at("binding_hash") &&
+        control_job.at("execution_binding_hash").get<std::string>() == digest(execution), "execution setup preserves model input identity");
+  rejects([&] { f.apply("request_recipe", {{"failure_id",legacy["failure_id"]},
+    {"execution_binding",execution},{"execution_binding_hash","wrong"}}); }, "identity");
   auto content = legacy["content"];
   content.erase("demonstration");
   content["kind"] = "recovery_action_library";
@@ -829,6 +839,17 @@ void recipe_workflow_tests() {
     return f.apply("submit_bundle", {{"job_id", job["id"]}, {"bundle", content}});
   };
   content["validation"] = f.artifact("validation_report", report);
+  auto control_content = content;
+  control_content["job_input_hash"] = control_job["input_hash"];
+  rejects([&] { f.apply("submit_bundle", {{"job_id",control_job["id"]}, {"bundle",control_content}}); },
+          "execution binding must match recipe request");
+  control_content["contract"]["execution_binding"] = execution;
+  control_content["contract"]["execution_binding_hash"] = "wrong";
+  rejects([&] { f.apply("submit_bundle", {{"job_id",control_job["id"]}, {"bundle",control_content}}); },
+          "execution binding must match recipe request");
+  content["contract"]["execution_binding"] = execution;
+  rejects(submit, "execution binding must match recipe request");
+  content["contract"].erase("execution_binding");
   const auto before = f.store.snapshot();
   auto valid = content;
   content["contract"]["retry_budget"] = 1;

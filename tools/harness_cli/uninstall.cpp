@@ -10,6 +10,8 @@
 #include <string>
 #include <system_error>
 #include <vector>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -30,7 +32,7 @@ constexpr const char* kRcMarker = "# added by harness-kernel install.sh";
 // The four directories the tarball unpacks. Nothing outside this list is ever
 // touched, so a wrong --prefix removes nothing rather than something
 // catastrophic.
-constexpr const char* kInstalledDirs[] = {"bin", "lib", "include", "share"};
+constexpr const char* kInstalledDirs[] = {"bin", "lib", "include", "share", "integration-backups"};
 
 std::string escape_json(const std::string& in) {
     std::string out;
@@ -390,6 +392,22 @@ int run_uninstall(const UninstallOptions& options) {
     }
 
     int failures = 0;
+    const auto integration_installer = prefix / "share/harness/install/install_integrations.py";
+    if (fs::is_regular_file(integration_installer)) {
+        const auto installer_path = integration_installer.string();
+        const auto prefix_path = prefix.string();
+        const auto child = ::fork();
+        if (child == 0) {
+            ::execlp("python3", "python3", installer_path.c_str(), "--prefix", prefix_path.c_str(),
+                     "--uninstall", static_cast<char*>(nullptr));
+            ::_exit(127);
+        }
+        int status = 0;
+        if (child < 0 || ::waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            std::fprintf(stderr, "error: could not detach robot integrations; preserving installed files\n");
+            return 1;
+        }
+    }
     for (const auto& t : targets) {
         std::error_code ec;
         fs::remove_all(t, ec);

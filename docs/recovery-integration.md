@@ -8,6 +8,17 @@ artifact integrity, controller switching and fallback boundaries remain in force
 
 ## Binding the workcell
 
+Each observer runs a passive control-topology monitor in its ROS domain. Every
+two seconds it refreshes service/action names and types and asynchronously
+queries discovered controller managers for states and claimed interfaces.
+Only actual service servers count as available; the monitor's own clients
+cannot keep a disappeared endpoint alive. Requests time out after two seconds,
+and controller responses expire after four seconds. The session's
+`control-topology.json` and `rearguard service status` expose the results.
+Discovery does not rewrite a trained model's observation binding or grant
+control authority. The approved recovery contract freezes a separate execution
+overlay and its hash where controllers were absent from the original binding.
+
 The approved observation binding includes `recovery_adapters`, described in
 [recovery-adapters.md](recovery-adapters.md), plus `recovery_environment`:
 
@@ -50,9 +61,17 @@ MoveIt/Nav2 message packages does not start a planning server or qualify a drive
 
 The SO101 Modal runner and serial-driver arbiter have an opt-in implementation
 of this boundary. See the [SO101 setup and receipt checks](../../robot/hardware/so101_ros2/README.md#recovery-handback-client).
-The hardware workspace and policy scripts must be updated separately from the
-edge binary. The arbiter enforces its advertised serial ownership and supplies
-hold; it does not supply task readiness or motion-action qualification.
+Edge releases package the first-party SO101 driver and policy bridge. The edge
+installer installs their ROS/Python dependencies and attaches the package to a
+recognized SO101 virtualenv, preserving the original policy launcher in an
+installation backup. Its managed module path takes precedence after restart;
+the policy launcher uses the bridge from the same edge installation. A custom
+launcher is preserved and reported as unsupported. `REARGUARD_SO101_HOME` locates
+a first-party runtime installed outside `~/rearguard-main`. Uninstall detaches
+the managed module override and restores the original launcher entry point.
+Installation never arms or starts a policy. The arbiter supplies exclusive
+serial ownership, measured hold and bounded five-axis recovery trajectories;
+task facts and current-scene trajectory validation must still be commissioned.
 
 [recovery_client.hpp](../include/harness/recovery_client.hpp) provides the policy
 side gate, included in the release's public headers. Embed it at the sole nominal

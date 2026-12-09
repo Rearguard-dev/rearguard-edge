@@ -407,6 +407,7 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
         physical_runtime.value<Ns>("observed_wall_ns", 0) <= wall_ns() &&
         wall_ns()-physical_runtime.value<Ns>("observed_wall_ns", 0) <= 90000000000LL;
       write_status("running", config, {{"domain_id", *domain},
+                   {"control_topology",load_or_empty(active_session/"control-topology.json")},
                    {"physical_model",load_or_empty(store/"models"/"status.json")},
                    {"physical_runtime",(current_runtime || retained_runtime)?physical_runtime:Json(nullptr)},
                    {"critic_update_deferred", critic_update_deferred},

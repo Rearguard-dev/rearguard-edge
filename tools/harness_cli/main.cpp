@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "common.hpp"
+#include "ros_environment.hpp"
 #include "connect.hpp"
 #include "format/event_table.hpp"
 #include "format/json.hpp"
@@ -1051,6 +1052,7 @@ int run_main(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    harness::observation::bootstrap_ros_environment();
     harness::observation::set_service_executable(argv[0]);
     const int result = run_main(argc, argv);
     // Uninstall and purge remove the audit/state root itself. Recording the

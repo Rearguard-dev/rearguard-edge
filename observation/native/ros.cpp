@@ -1,4 +1,5 @@
 #include "capture_context.hpp"
+#include "control_topology.hpp"
 #include "common.hpp"
 #include "critic_features.hpp"
 #include "evidence.hpp"
@@ -383,6 +384,7 @@ class Observer {
   Json learned_context_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Context::SharedPtr context_;
+  std::unique_ptr<ControlTopologyMonitor> control_topology_;
   std::unique_ptr<ProfileRuntime> runtime_;
   std::unique_ptr<Recording> writer_;
   std::unique_ptr<ExecutionSampler> sampler_;
@@ -799,6 +801,8 @@ public:
         {rclcpp::Parameter("use_sim_time", config_["clock"] == "ros_sim")});
     node_ = std::make_shared<rclcpp::Node>(
         "rearguard_observer_" + id_.substr(0, 8), node_options);
+    control_topology_ = std::make_unique<ControlTopologyMonitor>(
+        context_,session_/"control-topology.json",options_.integer("--domain-id",71));
     if (store_) {
       runtime_ = std::make_unique<ProfileRuntime>(*store_, learned_critic_ ? *learned_critic_ : runtime_critic_,
         [context = context_]() { return std::make_unique<RosRecoveryRoute>(context); });

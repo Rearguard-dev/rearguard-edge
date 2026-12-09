@@ -23,6 +23,8 @@ class ChannelRecoveryEnvironment final : public RecoveryEnvironment {
   Observations observations_;
   RecoveryChannelMessage measured_, acknowledgement_;
   double max_age_s_ = 0;
+  std::string execution_hash_;
+  bool send(Json);
   bool configured_ = false, observed_ = false;
   Ns context_sent_monotonic_ns_ = -1;
   Json fresh(const RecoveryChannelMessage &) const;

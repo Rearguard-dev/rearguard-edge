@@ -2,6 +2,7 @@
 #include "runtime.hpp"
 #include "critic_features.hpp"
 #include "recovery_library.hpp"
+#include "execution_binding.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
@@ -78,6 +79,7 @@ Json snapshot(Database &db) {
   value["capabilities"]["recovery_recipe_v1"] = true;
   value["capabilities"]["proposition_execution_modes"] = true;
   value["capabilities"]["multi_recovery_routes_v1"] = true;
+  value["capabilities"]["execution_binding_v1"] = true;
   return value;
 }
 const std::map<std::string, std::string> artifacts = {
@@ -1060,6 +1062,12 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
       j["requested_model"] = required_text(p.at("requested_model"), "requested_model");
     if (op == "request_recipe")
       j["proposition_id"] = f["proposition_id"];
+    if (op == "request_recipe" && p.contains("execution_binding")) {
+      const Json control = {{"execution_binding",p.at("execution_binding")},
+        {"execution_binding_hash",p.at("execution_binding_hash")}};
+      (void)resolve_execution_binding(s.at("binding"),control);
+      j.update(control);
+    }
     j["input_hash"] = digest(j);
     return s["jobs"][id] = j;
   }
@@ -1089,6 +1097,12 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     require(c["retry_budget"].is_number_integer(),
             "retry_budget must be integer");
     if (library) {
+      require(job.contains("execution_binding") == c.contains("execution_binding"),
+              "execution binding must match recipe request");
+      if (job.contains("execution_binding"))
+        require(c.at("execution_binding") == job.at("execution_binding") &&
+                    c.at("execution_binding_hash") == job.at("execution_binding_hash"),
+                "execution binding must match recipe request");
       require(!b.contains("demonstration"), "library bundles do not accept demonstrations");
       require(c.at("fallback") == "hold", "library fallback must hold");
       require(job.contains("proposition_id") &&

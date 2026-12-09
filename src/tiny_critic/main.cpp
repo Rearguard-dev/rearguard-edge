@@ -1,5 +1,6 @@
 #include "critic.hpp"
 #include "physical.hpp"
+#include "ros_environment.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -10,6 +11,7 @@
 using namespace harness::tiny;
 using harness::observation::require;
 int main(int argc, char **argv) {
+  harness::observation::bootstrap_ros_environment();
   try {
     if (argc < 3) {
       std::cerr << "harness_critic <inspect|seal-engines|score|replay|encode|benchmark> BUNDLE [onnx|tensorrt] [INPUT] [BINDING]\n";

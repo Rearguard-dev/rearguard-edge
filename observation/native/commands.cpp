@@ -3,6 +3,7 @@
 #include "sync.hpp"
 #include "service.hpp"
 #include "history_recovery.hpp"
+#include "execution_binding.hpp"
 #ifdef HARNESS_WITH_RECOVERY_ROS
 #include "ros_library_recovery.hpp"
 #endif
@@ -77,11 +78,23 @@ Json workflow(const Options &o) {
     if (recipe && job.value("guidance", "") == "Retreat to checkpoint") {
       const auto binding = job.at("binding");
       require(digest(binding) == job.at("binding_hash").get<std::string>(), "recipe request binding changed");
-      if (binding.contains("recovery_controller") && binding.contains("recovery_adapters")) {
+      Json contract = Json::object();
+      if (job.contains("execution_binding")) {
+        contract["execution_binding"] = job.at("execution_binding");
+        contract["execution_binding_hash"] = job.at("execution_binding_hash");
+      }
+      const auto execution = resolve_execution_binding(binding,contract);
+      if (execution.contains("recovery_controller") && execution.contains("recovery_adapters")) {
 #ifdef HARNESS_WITH_RECOVERY_ROS
         const auto implementations = installed_recovery_implementations("/proc/self/exe");
-        const Json contract = {{"controller_id",binding.at("recovery_controller").at("id")}};
+        contract["controller_id"] = execution.at("recovery_controller").at("id");
         atomic_json(out / "recipe.json", automatic_history_retreat_recipe(binding,contract,implementations));
+        Json deployment = {{"binding",binding},{"binding_hash",job.at("binding_hash")},{"status","awaiting_validation"}};
+        if (contract.contains("execution_binding")) {
+          deployment["execution_binding"] = contract.at("execution_binding");
+          deployment["execution_binding_hash"] = contract.at("execution_binding_hash");
+        }
+        atomic_json(out / "execution-binding.json",deployment);
 #endif
       } else {
         atomic_json(out / "preparation.json", {{"status","requires_workcell_integration"},

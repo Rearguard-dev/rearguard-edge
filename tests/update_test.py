@@ -83,6 +83,10 @@ esac
         executable(package / 'share/harness/install/install_runtime_deps.sh', '#!/bin/sh\nexit 0\n')
         # A full upgrade replaces the bundled updater while its copied script runs.
         shutil.copy2(INSTALLER, package / 'share/harness/install/install.sh')
+        shutil.copy2(INSTALLER.parent / 'install_integrations.py',
+                     package / 'share/harness/install/install_integrations.py')
+        shutil.copytree(INSTALLER.parent.parent / 'integrations/so101',
+                        package / 'share/harness/integrations/so101', dirs_exist_ok=True)
         (package / 'share/harness/runtime').mkdir(parents=True, exist_ok=True)
         (package / 'share/harness/runtime/edge-runtime.json').write_text('{"critic_activation":"after_profile_setup"}')
         archive = self.root / 'release.tar.gz'

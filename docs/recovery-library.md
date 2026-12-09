@@ -39,6 +39,18 @@ the existing exact-hash approval and deployment lifecycle. See
 [the recipe workflow](../observation/WORKFLOW.md#submit-a-library-recipe-without-generation).
 The cloud command queue requires migration `0051_recovery_recipe_requests.sql`.
 
+For an observation-only profile, the `request_recipe` payload can additionally
+carry `execution_binding` and `execution_binding_hash`. The overlay has
+`schema_version: 1` and supplies the controller manager, nominal/recovery/fallback
+controllers, recovery adapters and recovery environment. Its hash uses the same
+canonical JSON SHA-256 as other workflow identities. It cannot replace topics,
+joint order, clock or any other model inputs, or conflict with existing control
+fields. The request freezes the overlay and its hash. The submitted bundle's
+contract must carry those exact values; the validation report binds the complete
+contract hash. The original observation binding and trained model identity stay
+unchanged. Exported `execution-binding.json` is a configuration candidate with
+status `awaiting_validation`; exporting it does not activate recovery.
+
 ## Recipe compilation
 
 For `retreat_checkpoint`, the default template exported by `workflow

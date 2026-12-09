@@ -1,4 +1,5 @@
 #include "ros_library_recovery.hpp"
+#include "execution_binding.hpp"
 #include "recovery_environment.hpp"
 #include "recovery_executor.hpp"
 #include "ros_recovery.hpp"
@@ -163,7 +164,8 @@ public:
       const auto manifest = read_json(artifact);
       if (manifest.value("kind", "") == "recovery_action_library") {
         std::vector<std::pair<RecoveryBackend, std::string>> endpoints;
-        const auto &adapters = binding.at("recovery_adapters");
+        const auto execution = resolve_execution_binding(binding,contract);
+        const auto &adapters = execution.at("recovery_adapters");
         endpoints.emplace_back(RecoveryBackend::joint_trajectory, adapters.at("arm").at("trajectory_action").get<std::string>());
         if (adapters.contains("moveit")) endpoints.emplace_back(RecoveryBackend::moveit_plan, adapters.at("moveit").at("action").get<std::string>());
         if (adapters.contains("moveit") && adapters.at("moveit").contains("state_validity_service"))

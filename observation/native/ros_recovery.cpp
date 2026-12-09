@@ -1,4 +1,5 @@
 #include "ros_recovery.hpp"
+#include "execution_binding.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -142,11 +143,12 @@ bool RosControllerAuthority::ready() const { return impl_->services_ready(); }
 bool RosControllerAuthority::configure(const Json &binding,
                                        const Json &contract) {
   try {
+    const auto execution = resolve_execution_binding(binding,contract);
     impl_->configured = false;
-    impl_->nominal = required_controller(binding, "nominal_controller");
-    impl_->recovery = required_controller(binding, "recovery_controller");
-    impl_->fallback = required_controller(binding, "fallback_controller");
-    const auto manager = required_controller(binding, "controller_manager");
+    impl_->nominal = required_controller(execution, "nominal_controller");
+    impl_->recovery = required_controller(execution, "recovery_controller");
+    impl_->fallback = required_controller(execution, "fallback_controller");
+    const auto manager = required_controller(execution, "controller_manager");
     require_rearguard_name(manager, "controller_manager.id");
     require_rearguard_name(impl_->recovery, "recovery_controller.id");
     require_rearguard_name(impl_->fallback, "fallback_controller.id");

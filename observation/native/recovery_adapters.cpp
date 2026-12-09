@@ -1,4 +1,5 @@
 #include "recovery_adapters.hpp"
+#include "execution_binding.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -36,7 +37,8 @@ bool AdapterRecoveryLibraryPort::configure(const RecoveryRecipe &recipe, const J
   if ((!ticket_.empty() || contact_active_) && !terminal()) return false;
   configured_ = false;
   try {
-    config_ = binding.at("recovery_adapters");
+    const auto execution = resolve_execution_binding(binding,contract);
+    config_ = execution.at("recovery_adapters");
     require(exact_keys(config_, {"schema_version", "robot_family", "robot_model", "arm", "moveit", "tool", "nav2", "contact"}),
             "unknown recovery adapter binding field");
     require(config_.at("schema_version") == 1, "unsupported adapter binding schema");
@@ -64,7 +66,7 @@ bool AdapterRecoveryLibraryPort::configure(const RecoveryRecipe &recipe, const J
               "invalid arm limits");
     for (const auto *key : {"start_tolerance", "goal_tolerance", "stopped_velocity"})
       require(number(arm.at(key), 1e-6, 0.25), "invalid arm tolerance");
-    const auto root = "/" + binding.at("recovery_controller").at("id").get<std::string>() + "/";
+    const auto root = "/" + execution.at("recovery_controller").at("id").get<std::string>() + "/";
     require(endpoint(arm.at("trajectory_action")).starts_with(root), "trajectory must use recovery controller");
     const auto checkpoints = arm.value("checkpoints", Json::object());
     require(checkpoints.is_object(), "invalid checkpoint map");
