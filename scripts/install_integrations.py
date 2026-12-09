@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Install packaged first-party adapters into recognized local robot runtimes."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,9 +16,10 @@ def install_so101(hardware, prefix, check=False):
     # This marker distinguishes our first-party launcher from a user program.
     original = launcher.read_text()
     legacy = 'exec python "${HERE}/modal_policy_node.py"'
+    portable = 'exec python "${POLICY_NODE}"'
     target = prefix / 'share/harness/integrations/so101'
     managed = 'exec python ' + shlex.quote(str(target / 'modal_policy_node.py'))
-    if legacy not in original and managed not in original:
+    if not any(marker in original for marker in (legacy, portable, managed)):
         return {'status': 'unsupported_launcher', 'hardware': str(hardware),
                 'reason': 'Custom policy launcher preserved; adapter not attached.'}
     result = subprocess.run([str(python), '-c',
@@ -32,23 +32,18 @@ def install_so101(hardware, prefix, check=False):
     pth = site / 'rearguard_so101.pth'
     contents = f'import sys; sys.path.insert(0, {str(target)!r})\n'
     if check:
-        if not pth.is_file() or pth.read_text() != contents or managed not in original:
+        if not pth.is_file() or pth.read_text() != contents:
             raise RuntimeError('SO101 integration needs installation')
     else:
-        backup = prefix / 'integration-backups' / hashlib.sha256(original.encode()).hexdigest()
-        if legacy in original:
-            backup.mkdir(parents=True, exist_ok=True)
-            (backup / launcher.name).write_text(original)
-            replacement = launcher.with_suffix('.rearguard.tmp')
-            replacement.write_text(original.replace(legacy, managed, 1))
-            replacement.chmod(launcher.stat().st_mode & 0o777)
-            replacement.replace(launcher)
+        # Source checkouts are updated exclusively through git pull. Attach
+        # release modules only through the ignored runtime virtualenv.
         temporary = pth.with_suffix('.tmp')
         temporary.write_text(contents)
         temporary.replace(pth)
     return {'status': 'installed', 'hardware': str(hardware),
             'python': str(python), 'restart_required': True,
-            'driver_version': '0.2.0', 'hardware_armed': False}
+            'driver_version': '0.2.0', 'hardware_armed': False,
+            'policy_launcher_requires_pull': portable not in original}
 
 
 def uninstall_so101(hardware, prefix):
@@ -61,12 +56,8 @@ def uninstall_so101(hardware, prefix):
     if entry is None:
         return
     target = prefix / 'share/harness/integrations/so101'
-    launcher = hardware / 'run_modal_policy.sh'
-    managed = 'exec python ' + shlex.quote(str(target / 'modal_policy_node.py'))
-    if launcher.is_file():
-        contents = launcher.read_text()
-        if managed in contents:
-            launcher.write_text(contents.replace(managed, 'exec python "${HERE}/modal_policy_node.py"', 1))
+    # Never restore/rewrite tracked source during uninstall either. A legacy
+    # launcher edited by an older release must be reconciled via git.
     site_result = subprocess.run([entry['python'], '-c',
         'import sysconfig; print(sysconfig.get_paths()["purelib"])'],
         check=True, text=True, capture_output=True, timeout=15)

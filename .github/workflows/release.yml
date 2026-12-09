@@ -43,17 +43,11 @@ jobs:
           sudo apt-get update
 
       - name: Install ROS 2 discovery dependencies
-        run: >-
-          sudo apt-get install -y
-          ros-jazzy-rclcpp ros-jazzy-rclcpp-action
-          ros-jazzy-rosbag2-cpp
-          ros-jazzy-rosbag2-storage-mcap
-          ros-jazzy-control-msgs
-          ros-jazzy-controller-manager-msgs
-          ros-jazzy-moveit-msgs ros-jazzy-nav2-msgs
-          ros-jazzy-sensor-msgs ros-jazzy-std-msgs
-          ros-jazzy-trajectory-msgs ros-jazzy-geometry-msgs
-          ros-jazzy-rosgraph-msgs ros-jazzy-rmw-cyclonedds-cpp
+        run: |
+          # Exercise the same package contract used by rearguard update.
+          # A second apt list drifted when rclpy/NumPy became required.
+          ./scripts/install_runtime_deps.sh
+          ./scripts/install_runtime_deps.sh --check
 
       - name: Generate C++ schemas
         working-directory: schemas
@@ -90,6 +84,8 @@ jobs:
 
       - name: Verify packaged edge runtime contract
         run: |
+          set -Eeo pipefail
+          trap 'echo "::error title=Packaged runtime verification failed::line $LINENO: $BASH_COMMAND"' ERR
           source /opt/ros/jazzy/setup.bash
           ./build-release/rearguard scan setup --domain-min 0 --domain-max 0 --settle-ms 1 --parallelism 1 --out "${RUNNER_TEMP}/scan.json"
           artifact="dist/harness-kernel-${GITHUB_REF_NAME#v}-x86_64-linux-gnu.tar.gz"
