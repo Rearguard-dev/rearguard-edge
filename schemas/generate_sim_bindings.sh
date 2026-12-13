@@ -18,5 +18,5 @@ if grep -q '^from harness' "$GENERATED"; then
   echo "error: generated binding now has package imports; migrate the simulator imports before flattening" >&2
   exit 1
 fi
-mv "$GENERATED" "$REPO_ROOT/robot/sim/sim_rig/schemas/enforcement_pb2.py"
-echo "python -> robot/sim/sim_rig/schemas/enforcement_pb2.py (review and commit)"
+mv "$GENERATED" "$REPO_ROOT/deployco/sim/sim_rig/schemas/enforcement_pb2.py"
+echo "python -> deployco/sim/sim_rig/schemas/enforcement_pb2.py (review and commit)"

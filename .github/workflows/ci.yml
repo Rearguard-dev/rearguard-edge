@@ -13,7 +13,7 @@ on:
       - 'schemas/**'
       - 'edge/**'
       - 'backend/**'
-      - 'robot/sim/**'
+      - 'deployco/sim/**'
       - 'web/**'
       - '.github/workflows/**'
   push:

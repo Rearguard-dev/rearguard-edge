@@ -11,6 +11,7 @@
   "recovery_actions": [
     "pause_reobserve",
     "retreat_checkpoint",
+    "realign_checkpoint",
     "reset_end_effector",
     "unload_disengage",
     "halt_until_operator"
@@ -37,5 +38,8 @@
   "packaged_robot_integrations": [
     "so101"
   ],
-  "robot_integration_installation": "automatic_for_recognized_first_party_runtime"
+  "robot_integration_installation": "automatic_for_recognized_first_party_runtime",
+  "recovery_binding_installation": "approved_profile_execution_overlay",
+  "enforcement_watchdog": "native_ros_observer_lease_at_serial_output",
+  "workcell_provider": "measured_joints_and_verified_planning_scene_with_qualified_facts"
 }

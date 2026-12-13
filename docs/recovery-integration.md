@@ -59,19 +59,119 @@ MoveIt/Nav2 message packages does not start a planning server or qualify a drive
 
 ## Policy command gate
 
-The SO101 Modal runner and serial-driver arbiter have an opt-in implementation
-of this boundary. See the [SO101 setup and receipt checks](../../robot/hardware/so101_ros2/README.md#recovery-handback-client).
-Edge releases package the first-party SO101 driver and policy bridge. The edge
+The SO101 runner and serial-driver arbiter implement this boundary. Installed
+online deployments select it automatically for either nominal model. See the
+[SO101 setup and receipt checks](../../deployco/hardware/so101_ros2/README.md#recovery-handback-client).
+Edge releases package the first-party SO101 driver/recovery adapters. The edge
 installer installs their ROS/Python dependencies and attaches the package to a
-recognized SO101 virtualenv, preserving the original policy launcher in an
-installation backup. Its managed module path takes precedence after restart;
-the policy launcher uses the bridge from the same edge installation. A custom
-launcher is preserved and reported as unsupported. `REARGUARD_SO101_HOME` locates
-a first-party runtime installed outside `~/rearguard-main`. Uninstall detaches
-the managed module override and restores the original launcher entry point.
+recognized SO101 virtualenv. Policy inference, Modal/Dream providers and their
+credentials belong to DeployCo and are excluded from edge releases. The DeployCo
+launcher executes its source bridge directly. Driver module overrides take
+precedence after restart, while all policy launchers remain untouched.
+`REARGUARD_SO101_HOME` locates a first-party runtime outside `~/rearguard-main`.
+Uninstall detaches the managed driver module override without rewriting source.
 Installation never arms or starts a policy. The arbiter supplies exclusive
 serial ownership, measured hold and bounded five-axis recovery trajectories;
 task facts and current-scene trajectory validation must still be commissioned.
+
+## Automatic installed recovery lifecycle
+
+The supervisor writes `service/recovery-installation.json` under the normal
+Rearguard state root. It includes the active profile/domain, revision, approved
+deployment identities and their shared execution overlay. It verifies artifact
+hashes and current approvals; incompatible overlays, missing online deployments,
+stale guidance and missing artifacts produce explicit blockers. The original
+observation binding is preserved. An installation receipt is refreshed every
+supervisor iteration; a receipt older than ten seconds cannot start a driver or
+policy. Changing the online topology requires restarting the disarmed robot and
+policy. Running instances do not adopt new controllers while moving.
+
+The release installer attaches the packaged SO101 modules through the recognized
+hardware virtualenv, checks ROS imports and verifies that module resolution uses
+the installed release. It does not edit the source checkout or policy launcher.
+It also installs the MoveIt planning server/OMPL and Python ROS dependencies.
+Restart the robot stack after updating the edge. For a qualified installation,
+the normal `start_robot.sh` and `run_policy.sh --model ...` commands require no
+recovery flags. A manually supplied file cannot replace the installed topology,
+strip its watchdog or activate a draft. Default DeployCo live runs refuse shadow
+operation; `--allow-shadow` explicitly permits a detection-only trial and cannot
+disable an installed online recovery.
+
+The actual observer publishes `/rearguard/enforcement/lease` after each critic
+tick. It binds profile, observation/execution hashes, all online deployments,
+observer identity and source ROS time. A ready lease requires fresh observation
+and workcell state and successfully activated critic/controller routes. Separate
+`entry_ready` requires controller entry readiness, including the measured history
+window, before arming. Waiting to rearm a completed incident does not revoke
+otherwise valid nominal authority.
+
+The serial writer checks both source and receipt freshness (750 ms). Missing or
+not-ready leases stop policy/trajectory output, clear cached targets and latch a
+verified measured fallback hold. A second observer identity also invalidates the
+lease. A new heartbeat or hardware enable call cannot release retained fallback
+authority. Bus faults continue to disarm through the existing driver path. This
+watchdog is independent of the nominal policy process; it is not an OS hard
+realtime scheduling guarantee or a substitute for a physical emergency stop.
+
+Managed SO101 deployments must include `calibration_sha256` in the approved
+`recovery_environment`. The driver compares this against its loaded canonical
+encoder calibration and rejects command bounds exceeding calibrated travel.
+No calibration or servo register is rewritten. To preserve trained critic inputs,
+the arbiter publishes acknowledged motor targets onto the original action
+observation topic. It does not consume that topic as a motor-command input;
+managed nominal output uses the separately gated, epoch-tagged topic.
+
+## Installed workcell adapter
+
+An approved SO101 environment may include this additional configuration:
+
+```json
+"workcell": {
+  "schema_version": 1,
+  "facts_topic": "/rearguard/workcell/qualified_facts",
+  "planning_scene_service": "/rearguard/workcell/get_planning_scene",
+  "planner": {
+    "parameters_file": "/absolute/path/to/qualified-moveit.yaml",
+    "sha256": "<digest of the reviewed parameter artifact>"
+  }
+}
+```
+
+These are schema examples, not a commissioned robot description or scene. The
+driver automatically hosts the workcell adapter on a separate ROS executor.
+With `planner` present it starts the installed MoveIt server using the pinned
+parameter file, forcing trajectory execution and controller management off. If
+the server already belongs to the client's ROS stack, omit `planner` and use its
+actual scene service. Recovery motion still runs only through the bound serial
+controller's `FollowJointTrajectory` action.
+
+The workcell adapter combines measured joint position/velocity, the live
+`GetPlanningScene` response, observation context and qualified physical facts.
+It fingerprints collision geometry, attachments, fixed transforms, collision
+permissions and padding, excluding changing joint coordinates and timestamps.
+It publishes context on `facts_topic + "/context"` with the current epoch and
+scene digest. The qualified facts producer must publish the exact identity,
+epoch, source `t_ns`, stable physical `state_revision`, matching `scene_revision`,
+`disengaged`, `payload_modelled` and all configured predicate observations.
+It must update the physical revision when recovery-relevant facts change.
+
+Source and receipt freshness for scene, joint and fact samples are bounded to
+100 ms. Missing measurements, duplicate/replayed facts, changed scenes, invalid
+coordinates or unknown epochs prevent state publication. Measured motion clears
+completion/readiness satisfaction. Unknown physical predicates remain unknown.
+The native executor still checks stage completion, the critic exit gate, physical
+readiness stability, fresh policy acknowledgement and verified controller
+transfer. The adapter does not invent a contact sensor, an attached payload or
+task-relative readiness from a successful trajectory.
+
+A fresh edge installation supplies these software components automatically. The
+workcell's robot/planner description, sensor facts and recovery envelope require
+commissioning once for that installation and revalidation after relevant changes.
+The existing workflow then validates, approves and installs the exact recipe and
+physical-critic reference against the released executable. Saved recovery
+guidance alone does not grant actuator authority. `rearguard service status`
+exposes `recovery_installation` and `recovery_runtime` with their concrete
+blockers and active route receipts.
 
 [recovery_client.hpp](../include/harness/recovery_client.hpp) provides the policy
 side gate, included in the release's public headers. Embed it at the sole nominal

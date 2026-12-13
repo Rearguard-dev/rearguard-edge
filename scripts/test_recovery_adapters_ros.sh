@@ -18,6 +18,7 @@ cmake -S "${repo_root}/edge" -B "${recovery_build_dir}" \
   -DHARNESS_WITH_ONNX=OFF -DHARNESS_WITH_TENSORRT=OFF -DHARNESS_BUILD_TESTS=ON
 cmake --build "${recovery_build_dir}" --parallel 2 --target \
   harness_recovery_library_tests harness_recovery_adapters_tests harness_recovery_environment_tests \
+  harness_recovery_installation_tests \
   harness_recovery_transport_ros_tests harness_ros_library_recovery_tests
 ctest --test-dir "${recovery_build_dir}" --output-on-failure \
-  -R '^harness_(recovery_(library|adapters|environment|transport_ros)|ros_library_recovery)_tests$'
+  -R '^harness_(recovery_(library|adapters|environment|installation|transport_ros)|ros_library_recovery|so101_(workcell|authority)_ros)_tests$'

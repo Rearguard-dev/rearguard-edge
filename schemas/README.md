@@ -35,12 +35,12 @@ Robot rollout uses the published installer rather than a source installer.
 ## Simulator compatibility binding
 
 The simulator currently imports a flattened, committed Python binding at
-`robot/sim/sim_rig/schemas/enforcement_pb2.py`. Refresh it deliberately when its
+`deployco/sim/sim_rig/schemas/enforcement_pb2.py`. Refresh it deliberately when its
 schema changes, with `grpcio-tools` installed in the selected Python environment:
 
 ```sh
 ./schemas/generate_sim_bindings.sh
-# Or: make -C robot/sim proto
+# Or: make -C deployco/sim proto
 ```
 
 Set `PYTHON=/path/to/python` to select that environment. This helper only updates

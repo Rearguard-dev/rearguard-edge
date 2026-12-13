@@ -20,7 +20,9 @@ have_runtime() {
       ros-jazzy-sensor-msgs ros-jazzy-std-msgs \
       ros-jazzy-trajectory-msgs ros-jazzy-geometry-msgs \
       ros-jazzy-rosgraph-msgs ros-jazzy-rmw-cyclonedds-cpp libturbojpeg \
-      python3-numpy ros-jazzy-rclpy
+      python3-numpy ros-jazzy-rclpy ros-jazzy-std-srvs \
+      ros-jazzy-rosidl-runtime-py ros-jazzy-ament-index-python \
+      ros-jazzy-moveit-ros-move-group ros-jazzy-moveit-planners-ompl
     do
       dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q '^install ok installed$' || return 1
     done
@@ -58,6 +60,8 @@ sudo apt-get update
 sudo apt-get install -y \
   ros-jazzy-ros-base \
   python3-numpy ros-jazzy-rclpy \
+  ros-jazzy-std-srvs ros-jazzy-rosidl-runtime-py ros-jazzy-ament-index-python \
+  ros-jazzy-moveit-ros-move-group ros-jazzy-moveit-planners-ompl \
   ros-jazzy-rclcpp \
   ros-jazzy-rclcpp-action \
   ros-jazzy-rosbag2-cpp \

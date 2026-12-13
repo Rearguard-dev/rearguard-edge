@@ -109,6 +109,15 @@ class SerialRecoveryAuthority:
         self.active_after_ns = now_ns
         self.latched = True
 
+    def disarm(self,now_ns,restart_nominal=True):
+        # A normal nominal stop permits a fresh policy process/model switch.
+        # Cancellation, unfinished transfer and fallback retain their latch.
+        clean_nominal = restart_nominal and self.output_allowed()
+        self.invalidate(now_ns)
+        if clean_nominal:
+            self.command_epoch = 'initial'
+            self.latched = False
+
     def protocol(self, value, now_ns):
         """Consume coordinator messages. Return true when caches must be cleared."""
         if (not isinstance(value, dict) or type(value.get('schema_version')) is not int or

@@ -430,10 +430,21 @@ if(HARNESS_BUILD_TESTS)
   add_executable(harness_recovery_environment_tests tests/unit/recovery_environment_test.cpp)
   target_link_libraries(harness_recovery_environment_tests PRIVATE harness_observation harness_flags)
   add_test(NAME harness_recovery_environment_tests COMMAND harness_recovery_environment_tests)
+  add_executable(harness_recovery_installation_tests tests/unit/recovery_installation_test.cpp)
+  target_link_libraries(harness_recovery_installation_tests PRIVATE harness_observation harness_flags)
+  add_test(NAME harness_recovery_installation_tests COMMAND harness_recovery_installation_tests)
   add_executable(harness_history_recovery_tests tests/unit/history_recovery_test.cpp)
   target_link_libraries(harness_history_recovery_tests PRIVATE harness_observation harness_flags)
   add_test(NAME harness_history_recovery_tests COMMAND harness_history_recovery_tests)
   if(HARNESS_WITH_RECOVERY_ROS)
+    add_test(NAME harness_so101_workcell_ros_tests COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/workcell_provider_ros_test.py)
+    set_tests_properties(harness_so101_workcell_ros_tests PROPERTIES TIMEOUT 20
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=106;ROS_LOCALHOST_ONLY=1")
+    add_test(NAME harness_so101_authority_ros_tests COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/so101_authority_ros_test.py)
+    set_tests_properties(harness_so101_authority_ros_tests PROPERTIES TIMEOUT 25
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=107;ROS_LOCALHOST_ONLY=1")
     add_executable(harness_ros_library_recovery_tests tests/unit/ros_library_recovery_test.cpp)
     target_link_libraries(harness_ros_library_recovery_tests PRIVATE harness_observation harness_flags)
     add_test(NAME harness_ros_library_recovery_tests COMMAND harness_ros_library_recovery_tests)
@@ -565,7 +576,11 @@ install(FILES runtime/edge-runtime.json DESTINATION share/harness/runtime)
 install(FILES observation/contexts/so101_intrusion.json DESTINATION share/harness/contexts)
 install(PROGRAMS scripts/install_runtime_deps.sh scripts/install.sh DESTINATION share/harness/install)
 install(PROGRAMS scripts/install_integrations.py DESTINATION share/harness/install)
-install(DIRECTORY integrations/so101 DESTINATION share/harness/integrations
+# Client releases contain hardware/recovery integration only. Policy runners,
+# provider SDK adapters and development credentials stay in DeployCo.
+install(FILES integrations/so101/recovery_client.py DESTINATION share/harness/integrations/so101)
+install(FILES integrations/so101/managed-runtime.json DESTINATION share/harness/integrations/so101)
+install(DIRECTORY integrations/so101/retry_so101_hardware DESTINATION share/harness/integrations/so101
         PATTERN "__pycache__" EXCLUDE)
 
 if(HARNESS_BUILD_TESTS)

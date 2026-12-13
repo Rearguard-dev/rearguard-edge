@@ -11,6 +11,7 @@
 #include "ros_library_recovery.hpp"
 #endif
 #include "runtime.hpp"
+#include "recovery_installation.hpp"
 #include "events.hpp"
 #include "service.hpp"
 #include <algorithm>
@@ -389,6 +390,9 @@ class Observer {
   std::unique_ptr<Recording> writer_;
   std::unique_ptr<ExecutionSampler> sampler_;
   rclcpp::Publisher<String>::SharedPtr events_, replies_, profiles_;
+  rclcpp::Publisher<String>::SharedPtr enforcement_leases_;
+  Json lease_installation_;
+  Ns lease_revision_ = -1;
   std::vector<rclcpp::GenericSubscription::SharedPtr> subscriptions_;
   rclcpp::Subscription<String>::SharedPtr requests_;
   rclcpp::TimerBase::SharedPtr critic_timer_;
@@ -738,6 +742,13 @@ class Observer {
           observations, static_cast<double>(monotonic_ns()) / 1e9, fresh);
       if (!result.is_null()) event("runtime", {{"transition", result}});
       evidence_.state["runtime"] = runtime_->snapshot();
+      const auto profile = store_->snapshot_shared();
+      if (profile->at("revision") != lease_revision_) {
+        lease_installation_ = recovery_installation(*profile);
+        lease_revision_ = profile->at("revision").get<Ns>();
+      }
+      enforcement_leases_->publish(string_message(enforcement_lease(
+        lease_installation_,evidence_.state.at("runtime"),fresh,*evidence_.now,id_)));
     }
     evidence_.state["critic"] = inference_->telemetry();
     if(physical_critic_ && (physical_status_written_<0 || monotonic_ns()-physical_status_written_>=1000000000LL)) {
@@ -801,6 +812,7 @@ public:
         {rclcpp::Parameter("use_sim_time", config_["clock"] == "ros_sim")});
     node_ = std::make_shared<rclcpp::Node>(
         "rearguard_observer_" + id_.substr(0, 8), node_options);
+    enforcement_leases_ = node_->create_publisher<String>("/rearguard/enforcement/lease",rclcpp::QoS(1));
     control_topology_ = std::make_unique<ControlTopologyMonitor>(
         context_,session_/"control-topology.json",options_.integer("--domain-id",71));
     if (store_) {

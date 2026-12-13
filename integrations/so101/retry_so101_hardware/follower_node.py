@@ -15,6 +15,7 @@ from std_srvs.srv import SetBool, Trigger
 
 from .units import JOINT_ORDER, lerobot_to_radians, radians_to_lerobot
 from .recovery_authority import SerialRecoveryAuthority, protocol_json
+from .installed_recovery import installed_snapshot, verify_calibration, EnforcementLease, LEASE_TOPIC
 
 
 class FollowerNode(Node):
@@ -22,6 +23,13 @@ class FollowerNode(Node):
 
     def __init__(self) -> None:
         super().__init__("so101_follower")
+        try:
+            self._configure()
+        except BaseException:
+            self.destroy_node()
+            raise
+
+    def _configure(self) -> None:
         self.declare_parameter("port", "")
         self.declare_parameter("robot_id", "retry_so101_follower")
         self.declare_parameter("calibration_dir", "")
@@ -33,20 +41,24 @@ class FollowerNode(Node):
         self.declare_parameter("recovery_binding_path", "")
         self.recovery_authority = None
         self.recovery_action_server = None
+        self.enforcement_lease = None
+        self.workcell_provider = None
+        self.action_observation_pub = None
         source_hash = hashlib.sha256()
-        for name in ('follower_node.py','recovery_authority.py','execution_binding.py','recovery_trajectory.py','recovery_action_server.py','units.py'):
+        for name in ('follower_node.py','recovery_authority.py','execution_binding.py','recovery_trajectory.py','recovery_action_server.py','units.py','installed_recovery.py','workcell_provider.py','workcell_state.py','planning_runtime.py'):
             source_hash.update(name.encode());source_hash.update(Path(__file__).with_name(name).read_bytes())
         self.driver_source_hash = source_hash.hexdigest()
         recovery_path = self.get_parameter('recovery_binding_path').value
-        if recovery_path:
+        recovery_snapshot = installed_snapshot(recovery_path)
+        if recovery_snapshot is not None:
             from controller_manager_msgs.msg import ControllerState
             from controller_manager_msgs.srv import ListControllers, SwitchController
             self.controller_state_type = ControllerState
             self.list_controllers_type, self.switch_controller_type = ListControllers, SwitchController
-            with open(recovery_path, encoding='utf-8') as source:
-                recovery_snapshot = json.load(source)
-                self.recovery_authority = SerialRecoveryAuthority(recovery_snapshot,
-                    float(self.get_parameter('command_timeout').value))
+            self.recovery_authority = SerialRecoveryAuthority(recovery_snapshot,
+                float(self.get_parameter('command_timeout').value))
+            if 'managed_installation' in recovery_snapshot:
+                self.enforcement_lease = EnforcementLease(recovery_snapshot)
 
         port = self.get_parameter("port").value
         if not port:
@@ -84,6 +96,14 @@ class FollowerNode(Node):
             raise RuntimeError(
                 f"no valid calibration for follower id {config.id!r}; run 03_calibrate.sh follower"
             )
+        if recovery_snapshot is not None:
+            calibration = {name:{field:getattr(self.robot.bus.calibration[name],field)
+                for field in ('id','drive_mode','homing_offset','range_min','range_max')} for name in JOINT_ORDER}
+            try:
+                verify_calibration(recovery_snapshot,calibration)
+            except Exception:
+                self.robot.disconnect()
+                raise
 
         self.armed = False
         self.healthy = False
@@ -118,6 +138,14 @@ class FollowerNode(Node):
             self._on_command, 10
         )
         if self.recovery_authority:
+            action_topics = [t['name'] for t in recovery_snapshot['binding'].get('topics',[])
+                             if t.get('role') == 'action']
+            if len(action_topics) > 1:
+                raise ValueError('one original action observation source required')
+            if action_topics and action_topics[0] != self.recovery_authority.command_topic:
+                # Preserve the trained critic's immutable action input. This
+                # topic has no motor subscriber in managed arbitration mode.
+                self.action_observation_pub = self.create_publisher(Float64MultiArray,action_topics[0],10)
             self.recovery_status_pub = self.create_publisher(String, '/so101/recovery_status', gate_qos)
             self.create_service(self.list_controllers_type, '/' + self.recovery_authority.manager + '/list_controllers',
                                 self._list_controllers)
@@ -127,6 +155,12 @@ class FollowerNode(Node):
                                      self._on_recovery_request, 10)
             from .recovery_action_server import SerialRecoveryActionServer
             self.recovery_action_server = SerialRecoveryActionServer(self,recovery_snapshot)
+            if self.enforcement_lease is not None:
+                self.create_subscription(String,LEASE_TOPIC,self._on_enforcement_lease,1)
+            from .execution_binding import resolve_execution_binding
+            if 'workcell' in resolve_execution_binding(recovery_snapshot)['recovery_environment']:
+                from .workcell_provider import WorkcellProvider
+                self.workcell_provider = WorkcellProvider(self,recovery_snapshot)
             self.get_logger().warning('serial recovery arbitration and bounded arm trajectories enabled; workcell readiness remains separately measured')
         self.create_service(SetBool, "/so101/enable", self._set_enabled)
         self.create_service(Trigger, "/so101/diagnostics", self._diagnostics)
@@ -148,6 +182,10 @@ class FollowerNode(Node):
         self.health_pub.publish(Bool(data=self.healthy))
 
     def _set_enabled(self, request: SetBool.Request, response: SetBool.Response):
+        if request.data and not self._enforcement_can_arm():
+            response.success = False
+            response.message = 'arm refused: waiting for the installed online recovery and fresh observer/workcell lease'
+            return response
         if request.data and not self.healthy:
             self.armed = False
             self.latest_command = None
@@ -165,7 +203,7 @@ class FollowerNode(Node):
         if self.recovery_authority:
             now_ns = self.get_clock().now().nanoseconds
             if was_armed and not self.armed:
-                self.recovery_authority.invalidate(now_ns)
+                self.recovery_authority.disarm(now_ns,restart_nominal=not self.first_handback_command)
                 self.hold_target = None
             self.recovery_authority.active_after_ns = now_ns
         # A command from before the transition must never spring into motion.
@@ -223,6 +261,31 @@ class FollowerNode(Node):
         return (self.armed and self.healthy and self.last_state is not None and
                 0 <= time.monotonic() - self.last_state_at <= self.command_timeout and
                 self.recovery_authority.valid(self.last_state))
+
+    def _on_enforcement_lease(self, msg):
+        value = protocol_json(msg.data)
+        if value is not None:
+            self.enforcement_lease.receive(value,self.get_clock().now().nanoseconds,time.monotonic_ns())
+
+    def _enforcement_ready(self):
+        lease = getattr(self,'enforcement_lease',None)
+        return lease is None or lease.ready(self.get_clock().now().nanoseconds,time.monotonic_ns())
+
+    def _enforcement_can_arm(self):
+        lease = getattr(self,'enforcement_lease',None)
+        return lease is None or lease.can_arm(self.get_clock().now().nanoseconds,time.monotonic_ns())
+
+    def _enforcement_hold(self):
+        # The serial I/O owner enforces this even if policy/harness processes die.
+        authority = self.recovery_authority
+        self._send_target(self.last_state,verify=True)
+        self.hold_target = list(self.last_state)
+        self._clear_command_cache()
+        if self.recovery_action_server:
+            self.recovery_action_server.fault('installed recovery lease lost')
+        authority.switched(authority.fallback,self.get_clock().now().nanoseconds)
+        authority.invalidate(self.get_clock().now().nanoseconds)
+        self.get_logger().error('enforcement lease lost; measured fallback hold latched; restart after resolving readiness')
 
     def _clear_command_cache(self):
         self.latest_command = None
@@ -309,6 +372,8 @@ class FollowerNode(Node):
         self.last_requested_action = dict(requested)
         self.last_sent_action = dict(sent) if isinstance(sent, dict) else None
         self.last_action_wall_ns = str(time.time_ns())
+        if getattr(self,'action_observation_pub',None) is not None and isinstance(sent,dict):
+            self.action_observation_pub.publish(Float64MultiArray(data=lerobot_to_radians(sent)))
 
     def _bus_fault(self, exc):
         if getattr(self,'recovery_action_server',None):
@@ -340,13 +405,15 @@ class FollowerNode(Node):
         ready = self._authority_ready()
         report = {
             'schema_version': 1, 'kind': 'so101_serial_authority_status',
-            'driver_version': '0.2.0', 'driver_source_hash': self.driver_source_hash,
+            'driver_version': '0.3.0', 'driver_source_hash': self.driver_source_hash,
             'binding_hash': authority.binding_hash,
             **({'execution_binding_hash':authority.execution_hash} if authority.execution_hash is not None else {}),
             't_ns': self.get_clock().now().nanoseconds,
             'owner': authority.active if ready else None,
             'claimed_interfaces': authority.claims if ready else [],
             'armed': self.armed, 'healthy': self.healthy,
+            'enforcement_lease_required': self.enforcement_lease is not None,
+            'enforcement_lease_ready': self._enforcement_ready(),
             'nominal_output_allowed': ready and authority.output_allowed(),
             'command_epoch': authority.command_epoch,
             'transaction': authority.transaction,
@@ -427,6 +494,10 @@ class FollowerNode(Node):
             if not self.armed:
                 if getattr(self,'recovery_action_server',None):self.recovery_action_server.fault('physical command gate disarmed')
                 return
+            if (self.recovery_authority and not self._enforcement_ready() and
+                    self.recovery_authority.active != self.recovery_authority.fallback):
+                self._enforcement_hold()
+                return
             if getattr(self,'recovery_action_server',None) and self.recovery_action_server.tick():
                 return
             if self.recovery_authority and (not self.recovery_authority.output_allowed() or
@@ -465,11 +536,17 @@ class FollowerNode(Node):
 
     def destroy_node(self):
         try:
-            if getattr(self,'recovery_action_server',None):self.recovery_action_server.close()
-            if getattr(self, "robot", None) is not None and self.robot.is_connected:
-                self.robot.disconnect()
+            try:
+                if getattr(self,'recovery_action_server',None):self.recovery_action_server.close()
+            finally:
+                if getattr(self,'workcell_provider',None):self.workcell_provider.close()
         finally:
-            return super().destroy_node()
+            try:
+                if getattr(self, "robot", None) is not None and self.robot.is_connected:
+                    self.robot.disconnect()
+            finally:
+                result = super().destroy_node()
+        return result
 
 
 def main(args=None) -> None:

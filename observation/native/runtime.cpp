@@ -115,6 +115,7 @@ Json Runtime::snapshot() const {
           {"proposition_id", proposition_id_},
           {"critic_ready", critic_.ready()},
           {"controller_ready", controller_.ready()},
+          {"controller_entry_ready", controller_.can_begin()},
           {"authority_retained", authority_requested_},
           {"recovery", controller_.telemetry()},
           {"recovery_episode_id", recovery_episode_id_},

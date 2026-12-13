@@ -4,6 +4,7 @@
 #include "events.hpp"
 #include "recording_upload.hpp"
 #include "store.hpp"
+#include "recovery_installation.hpp"
 #include "sync.hpp"
 
 #include <csignal>
@@ -202,6 +203,8 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
   std::string active_critic_id;
   std::optional<std::string> deferred_critic_id;
   std::map<fs::path,Store> stores;
+  Json recovery_projection;
+  Ns recovery_revision = -1;
   while (!service_stopping) {
     reap(observer_pid, "observer");
     reap(sync_pid, "workflow_sync");
@@ -312,6 +315,26 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
       (void)inserted;
       const auto profile_snapshot=entry->second.snapshot_shared();
       const auto &profile=*profile_snapshot;
+      if (profile.at("revision") != recovery_revision) {
+        recovery_projection = recovery_installation(profile);
+        try {
+          for (const auto &[id,deployment] : recovery_projection.at("deployments").items()) {
+            (void)id;
+            const auto &d = profile.at("deployments").at(deployment.get<std::string>());
+            const auto &content = profile.at("bundles").at(d.at("bundle_id").get<std::string>()).at("content");
+            (void)entry->second.verify_artifact(content.at("recovery"),"recovery_model");
+            (void)entry->second.verify_artifact(content.at("critic"),"critic_model");
+          }
+        } catch (const std::exception &error) {
+          recovery_projection["status"] = "blocked";
+          recovery_projection.erase("snapshot");
+          recovery_projection["blockers"].push_back(error.what());
+        }
+        recovery_revision = profile.at("revision").get<Ns>();
+      }
+      recovery_projection["updated_wall_ns"] = wall_ns();
+      recovery_projection["domain_id"] = *domain;
+      atomic_json(service_root()/"recovery-installation.json",recovery_projection);
       auto critic = profile.value("critic_deployment", Json(nullptr));
       const auto physical=load_or_empty(store/"models"/"active.json");
       const bool physical_ready=physical.is_object() && physical.value("admitted",false) &&
@@ -407,6 +430,8 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
         physical_runtime.value<Ns>("observed_wall_ns", 0) <= wall_ns() &&
         wall_ns()-physical_runtime.value<Ns>("observed_wall_ns", 0) <= 90000000000LL;
       write_status("running", config, {{"domain_id", *domain},
+                   {"recovery_installation",recovery_projection},
+                   {"recovery_runtime",load_or_empty(active_session/"state.json").value("runtime",Json(nullptr))},
                    {"control_topology",load_or_empty(active_session/"control-topology.json")},
                    {"physical_model",load_or_empty(store/"models"/"status.json")},
                    {"physical_runtime",(current_runtime || retained_runtime)?physical_runtime:Json(nullptr)},

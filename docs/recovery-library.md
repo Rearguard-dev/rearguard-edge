@@ -9,7 +9,7 @@ preparation into the existing runtime and authority coordinator. Concrete
 MoveIt/Nav2/gripper dispatch and an opt-in ROS action transport are now implemented;
 see [adapter development and tests](recovery-adapters.md). The live observer
 selects the library for explicit library artifacts and the trajectory executor
-for legacy policies. The native ROS environment and packaged policy gate are
+for legacy policies. The native ROS environment and policy-agnostic command gate are
 described in [recovery-integration.md](recovery-integration.md). Exact workcell
 bindings, validation and commissioning remain required before enforcement.
 

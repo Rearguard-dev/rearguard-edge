@@ -105,7 +105,14 @@ jobs:
           grep -Fxq "${package_root}/share/harness/install/install_runtime_deps.sh" "${package_listing}"
           grep -Fxq "${package_root}/share/harness/install/install_integrations.py" "${package_listing}"
           grep -Fxq "${package_root}/share/harness/integrations/so101/retry_so101_hardware/recovery_action_server.py" "${package_listing}"
-          grep -Fxq "${package_root}/share/harness/integrations/so101/modal_policy_node.py" "${package_listing}"
+          for adapter in installed_recovery workcell_state workcell_provider planning_runtime; do
+            grep -Fxq "${package_root}/share/harness/integrations/so101/retry_so101_hardware/${adapter}.py" "${package_listing}"
+          done
+          grep -Fxq "${package_root}/share/harness/integrations/so101/managed-runtime.json" "${package_listing}"
+          if grep -Eq '/(modal_policy_node|dream_policy_provider|dream_credentials)\.py$|/\.env$' "${package_listing}"; then
+            echo "::error::client release contains development policy code or credentials"
+            exit 1
+          fi
           if grep -q '/share/harness/observation/' "${package_listing}"; then
             echo "::error::release must not package embodiment-specific observation presets"
             exit 1
@@ -123,7 +130,14 @@ jobs:
           "${installed}/bin/rearguard" abi
           "${installed}/bin/rearguard" workflow recipe-request --help
           "${installed}/bin/rearguard" workflow recovery-capabilities --help
-          "${installed}/bin/rearguard" workflow init --config so101 --store "${RUNNER_TEMP}/recovery-contract-store"
+          python3 - "${RUNNER_TEMP}/recovery-test-binding.json" <<'PY'
+          import json, sys
+          json.dump({"schema_version": 1, "mode": "observation_only", "clock": "ros_system",
+                     "critics": [], "recoveries": [], "joint_order": ["test_joint"],
+                     "topics": [{"role": "joint_state", "name": "/test/joints", "type": "sensor_msgs/msg/JointState"},
+                                {"role": "camera", "name": "/test/image", "type": "sensor_msgs/msg/Image"}]}, open(sys.argv[1], "w"))
+          PY
+          "${installed}/bin/rearguard" workflow init --config "${RUNNER_TEMP}/recovery-test-binding.json" --store "${RUNNER_TEMP}/recovery-contract-store"
           "${installed}/bin/rearguard" workflow recovery-capabilities --store "${RUNNER_TEMP}/recovery-contract-store" > "${RUNNER_TEMP}/recovery-capabilities.json"
           python3 - "${RUNNER_TEMP}/recovery-capabilities.json" <<'PY'
           import json, sys

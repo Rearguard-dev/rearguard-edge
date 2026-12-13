@@ -4,24 +4,14 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 
 
 def install_so101(hardware, prefix, check=False):
     python = hardware / '.venv/bin/python'
-    launcher = hardware / 'run_modal_policy.sh'
-    if not python.is_file() or not launcher.is_file():
+    if not python.is_file():
         return {'status': 'not_installed', 'hardware': str(hardware)}
-    # This marker distinguishes our first-party launcher from a user program.
-    original = launcher.read_text()
-    legacy = 'exec python "${HERE}/modal_policy_node.py"'
-    portable = 'exec python "${POLICY_NODE}"'
     target = prefix / 'share/harness/integrations/so101'
-    managed = 'exec python ' + shlex.quote(str(target / 'modal_policy_node.py'))
-    if not any(marker in original for marker in (legacy, portable, managed)):
-        return {'status': 'unsupported_launcher', 'hardware': str(hardware),
-                'reason': 'Custom policy launcher preserved; adapter not attached.'}
     result = subprocess.run([str(python), '-c',
         'import sysconfig; print(sysconfig.get_paths()["purelib"])'],
         check=True, text=True, capture_output=True, timeout=15)
@@ -40,10 +30,20 @@ def install_so101(hardware, prefix, check=False):
         temporary = pth.with_suffix('.tmp')
         temporary.write_text(contents)
         temporary.replace(pth)
+    subprocess.run([str(python), '-P', '-c',
+        'import importlib.util, pathlib; '
+        'import rclpy, numpy, rosidl_runtime_py; '
+        'from controller_manager_msgs.srv import ListControllers, SwitchController; '
+        'from moveit_msgs.srv import GetPlanningScene, GetStateValidity; '
+        'from control_msgs.action import FollowJointTrajectory; '
+        'from retry_so101_hardware import installed_recovery, workcell_provider; '
+        f'assert pathlib.Path(installed_recovery.__file__).resolve().parent == pathlib.Path({str(target / "retry_so101_hardware")!r}).resolve(), "driver override did not resolve to the installed release"'],
+        check=True,text=True,capture_output=True,timeout=15)
     return {'status': 'installed', 'hardware': str(hardware),
             'python': str(python), 'restart_required': True,
-            'driver_version': '0.2.0', 'hardware_armed': False,
-            'policy_launcher_requires_pull': portable not in original}
+            'driver_version': '0.3.0', 'hardware_armed': False,
+            'recovery_binding': 'automatic_from_approved_profile',
+            'enforcement_watchdog': 'native_ros_observer_lease'}
 
 
 def uninstall_so101(hardware, prefix):
@@ -88,10 +88,17 @@ def main():
     for relative in ['retry_so101_hardware/follower_node.py',
                      'retry_so101_hardware/recovery_action_server.py',
                      'retry_so101_hardware/recovery_trajectory.py',
-                     'modal_policy_node.py', 'recovery_client.py']:
+                     'retry_so101_hardware/installed_recovery.py',
+                     'retry_so101_hardware/workcell_provider.py',
+                     'retry_so101_hardware/workcell_state.py',
+                     'retry_so101_hardware/planning_runtime.py',
+                     'managed-runtime.json',
+                     'recovery_client.py']:
         if not (target / relative).is_file():
             raise RuntimeError(f'Release is missing SO101 integration: {relative}')
-    candidates = [Path.home() / 'rearguard-main/robot/hardware/so101_ros2',
+    candidates = [Path.home() / 'rearguard-main/deployco/hardware/so101_ros2',
+                  Path.cwd() / 'deployco/hardware/so101_ros2',
+                  Path.home() / 'rearguard-main/robot/hardware/so101_ros2',
                   Path.cwd() / 'robot/hardware/so101_ros2']
     if os.environ.get('REARGUARD_SO101_HOME'):
         candidates.insert(0, Path(os.environ['REARGUARD_SO101_HOME']).expanduser())
