@@ -22,6 +22,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Disable unused Microsoft APT sources on the build runner
+        shell: bash
+        run: |
+          # Hosted runners include vendor feeds that this release does not use.
+          # Keep an unrelated feed outage from blocking Ubuntu/ROS dependencies.
+          # This runs only on the disposable CI runner, never client machines.
+          while IFS= read -r -d '' apt_source; do
+            if grep -Eq 'https?://packages\.microsoft\.com/' "${apt_source}"; then
+              echo "Disabling unused APT source: ${apt_source}"
+              sudo mv -- "${apt_source}" "${apt_source}.rearguard-disabled"
+            fi
+          done < <(find /etc/apt/sources.list.d -maxdepth 1 -type f \
+            \( -name '*.list' -o -name '*.sources' \) -print0)
+
       - name: Install build tools (Linux)
         run: |
           sudo apt-get update
