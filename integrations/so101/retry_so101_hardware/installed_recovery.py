@@ -48,7 +48,7 @@ def installed_snapshot(explicit='', *, path=None, now_ns=None, domain=None, requ
         elif value.get('status') != 'shadow':
             raise ValueError('Unknown installed recovery state')
     if require_online and selected is None:
-        raise RuntimeError('No approved online recovery is installed. Complete recovery validation/deployment and select online in the profile; --allow-shadow is for deliberate detection-only trials')
+        raise RuntimeError('No approved online recovery is installed. Online selection alone does not install a recovery. Complete recovery validation and deployment; --allow-shadow is for deliberate detection-only trials')
     if explicit:
         if managed and selected is None:
             raise RuntimeError('The installed driver requires an approved online recovery; an explicit file cannot activate a draft')

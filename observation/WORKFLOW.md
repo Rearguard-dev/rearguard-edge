@@ -430,9 +430,32 @@ changing the profile. Supply `--request-id` when retrying a CLI mutation.
 
 The output is local audit history: sequence numbers and up to 100 events with
 full profile snapshots. Use the last sequence as the next cursor. The sync
-connector uploads the canonical latest snapshot, polls revision-bound backend
+connector uploads the canonical latest snapshot, fetches revision-bound backend
 commands, and durably reports their receipts; it does not claim that each
 historical outbox row was delivered individually.
+
+In service mode, command delivery is event driven. A private database broadcast
+is emitted in the transaction that changes saved configuration, enqueues a
+command, or changes the selected critic. The backend authenticates the device's
+active profile and forwards invalidations over `/harness-profiles/edge/{profile_id}/changes`
+as SSE. The connector fetches the durable queue immediately on subscription,
+notification and reconnect, and drains revision-bound follow-up commands after
+acknowledging each applied update. It does not poll the idle queue every two
+seconds. `--interval-ms` now controls local outbox/telemetry servicing; the
+30-second snapshot liveness report remains separate. Critic resolution is also
+woken by the stream rather than a 60-second polling timer.
+
+Subscriptions are established before the initial catch-up signal. Generations
+retain changes arriving during a fetch; duplicate hints coalesce. Streams rotate
+every four minutes to reauthenticate device assignment and catch up from durable
+state. Failed connections retry with bounded backoff, without enabling a fast
+polling fallback. Socket keepalives do not read profiles. Existing approval,
+revision, controller ownership and disarmed reconfiguration rules still apply.
+
+Rollout order: apply `db/0058_edge_profile_notifications.sql`, deploy the backend
+(including the SSE route, WebSocket dependency and service-role secret), then
+release/update the edge. Older edges continue using the existing commands API;
+new edges require the notification endpoint for prompt remote-change delivery.
 
 The observer publishes profile revisions as JSON `std_msgs/msg/String` on
 `/rearguard/observation/s_<session-id>/profile`, reliable/transient-local depth 1,

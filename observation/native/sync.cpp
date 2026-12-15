@@ -2,6 +2,7 @@
 #include "events.hpp"
 #include "model_cache.hpp"
 #include "runtime.hpp"
+#include "change_notifications.hpp"
 
 #include <curl/curl.h>
 #include <signal.h>
@@ -271,9 +272,71 @@ void download_model_file(const Json &file,const fs::path &path,std::stop_token s
   require(code==CURLE_OK && status==200 && output.remaining==0 && output.stream.good(),"model download failed or size differs");
 }
 
-void sync_models(const DeviceCredentials &credentials,const fs::path &root,std::stop_token stop) {
+void watch_profile_changes(const DeviceCredentials &credentials,const fs::path &store,
+                          ChangeSignal &changes,std::stop_token stop) {
+  Ns failures=0;
+  while (!stop.stop_requested() && !sync_interrupted) {
+    try {
+      const auto profile=Store(store).snapshot().at("profile_id").get<std::string>();
+      // Profile/device identifiers are constrained locally; only a hint crosses
+      // this connection. The normal fetch reauthenticates and validates commands.
+      require(std::regex_match(profile,std::regex("[A-Za-z0-9_-]{1,128}")),"invalid profile ID for change stream");
+      const auto url=credentials.backend_url+"/harness-profiles/edge/"+profile+
+        "/changes?device_id="+credentials.device_id;
+      CURL *curl=curl_easy_init();require(curl!=nullptr,"cannot initialize edge change stream");
+      auto *headers=curl_slist_append(nullptr,("X-Rearguard-Device-Secret: "+credentials.secret).c_str());
+      headers=curl_slist_append(headers,"Accept: text/event-stream");
+      bool subscribed=false;
+      struct Stream {
+        ChangeStreamDecoder decoder; std::stop_token stop; bool received=false;
+      } stream{ChangeStreamDecoder([&]{subscribed=true;changes.notify();failures=0;}),stop};
+      curl_easy_setopt(curl,CURLOPT_URL,url.c_str());
+      curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers);
+      curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT,10L);
+      curl_easy_setopt(curl,CURLOPT_TIMEOUT,300L);
+      curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
+      curl_easy_setopt(curl,CURLOPT_FOLLOWLOCATION,0L);
+      curl_easy_setopt(curl,CURLOPT_FAILONERROR,1L);
+      curl_easy_setopt(curl,CURLOPT_LOW_SPEED_LIMIT,1L);
+      curl_easy_setopt(curl,CURLOPT_LOW_SPEED_TIME,60L);
+      curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,+[](char *p,std::size_t s,std::size_t n,void *target)->std::size_t {
+        auto &incoming=*static_cast<Stream *>(target);
+        try {incoming.decoder.receive(p,s*n);incoming.received=true;return s*n;}
+        catch (...) {return 0;}
+      });
+      curl_easy_setopt(curl,CURLOPT_WRITEDATA,&stream);
+      curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);
+      curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,+[](void *p,curl_off_t,curl_off_t,curl_off_t,curl_off_t)->int {
+        return static_cast<Stream *>(p)->stop.stop_requested() || sync_interrupted?1:0;
+      });
+      curl_easy_setopt(curl,CURLOPT_XFERINFODATA,&stream);
+      const auto code=curl_easy_perform(curl);long status=0;
+      curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+      curl_easy_cleanup(curl);curl_slist_free_all(headers);
+      if (stop.stop_requested() || sync_interrupted) break;
+      require(code==CURLE_OK && status==200 && stream.received && subscribed,"edge change stream unavailable; reconnecting");
+      // Normal serverless rotation immediately reauthenticates and resubscribes.
+      for (int i=0;i<10 && !stop.stop_requested() && !sync_interrupted;++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    } catch (const std::exception &) {
+      ++failures;
+      record_event("workflow_sync","notification_stream","failure",
+                   {{"message","Edge change stream disconnected; reconnecting"},{"consecutive_failures",failures}});
+      // Do not turn a missing backend deployment into high-rate queue polling.
+      for (Ns i=0;i<std::min<Ns>(600,10*(1LL<<std::min<Ns>(failures-1,6))) &&
+           !stop.stop_requested() && !sync_interrupted;++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+}
+
+void sync_models(const DeviceCredentials &credentials,const fs::path &root,
+                 ChangeSignal &changes,std::stop_token stop) {
   BackendTransport transport(credentials);ModelCache cache(root);std::string etag;
   while (!stop.stop_requested()) {
+    const auto seen=changes.generation();
+    bool failed=false;
     try {
       auto response=transport.model(etag);
       if (response.value("status","")!="not_modified") {
@@ -289,12 +352,13 @@ void sync_models(const DeviceCredentials &credentials,const fs::path &root,std::
         record_event("physical_model","resolve",result.value("status","")=="loaded"?"success":"pending",result);
       }
     } catch (const std::exception &error) {
+      failed=true;
       if (!stop.stop_requested()) {
         atomic_json(root/"status.json",{{"status","update_failed"},{"error",error.what()},{"active",cache.active()}});
         record_event("physical_model","update","failure",{{"message",error.what()}});
       }
     }
-    for (int i=0;i<600 && !stop.stop_requested();++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    changes.wait(stop,seen,failed?std::chrono::seconds(10):std::chrono::hours(24));
   }
 }
 
@@ -341,7 +405,7 @@ WorkflowConnector::WorkflowConnector(Store store, std::string robot_id,
   require(uuid_like(robot_id_), "--robot-id must be a UUID");
 }
 
-Json WorkflowConnector::cycle(bool heartbeat) {
+Json WorkflowConnector::cycle(bool heartbeat, bool fetch_commands) {
   auto snapshot = store_.snapshot();
   const auto coverage=store_.root/"observation-coverage";
   if (fs::is_directory(coverage)) {
@@ -378,8 +442,8 @@ Json WorkflowConnector::cycle(bool heartbeat) {
     last_upload_monotonic_ns_ = monotonic_ns();
   }
 
-  const auto commands =
-      transport_.pending(snapshot.at("profile_id").get<std::string>());
+  const auto commands = fetch_commands
+      ? transport_.pending(snapshot.at("profile_id").get<std::string>()) : Json::array();
   for (const auto &command : commands) {
     require(command.is_object(), "workflow command must be an object");
     if (command.value("operation", "") == "report_incident") {
@@ -514,13 +578,22 @@ Json run_workflow_sync(const Options &options, bool once) {
   }
 
   sync_interrupted = 0;
-  std::jthread model_sync([&](std::stop_token stop){sync_models(credentials,options.path("--store")/"models",stop);});
+  ChangeSignal changes;
+  std::jthread notifications([&](std::stop_token stop){watch_profile_changes(credentials,options.path("--store"),changes,stop);});
+  std::jthread model_sync([&](std::stop_token stop){sync_models(credentials,options.path("--store")/"models",changes,stop);});
   const auto previous_interrupt = ::signal(SIGINT, stop_sync);
   const auto previous_terminate = ::signal(SIGTERM, stop_sync);
   Ns failures = 0;
+  std::uint64_t seen=changes.generation();
+  bool fetch_commands=true;
   while (!sync_interrupted) {
+    const auto generation=changes.generation();
     try {
-      const auto result = connector.cycle(true);
+      const auto result = connector.cycle(true,fetch_commands || generation!=seen);
+      seen=generation;
+      // Drain revision-bound follow-up commands immediately after reporting
+      // receipts (e.g. modes followed by task context), without another edit.
+      fetch_commands=result.value("commands_received",0U)>0;
       failures = 0;
       if (result.value("snapshot_uploaded", false) ||
           result.value("commands_received", 0U) > 0 ||
@@ -530,16 +603,25 @@ Json run_workflow_sync(const Options &options, bool once) {
       }
     } catch (const std::exception &error) {
       ++failures;
+      fetch_commands=true;
       record_event("workflow_sync", "cycle", "failure",
                    {{"message", error.what()}, {"consecutive_failures", failures}});
       std::cerr << "workflow sync: " << error.what() << std::endl;
     }
     const auto backoff = std::min<Ns>(interval_ms * (1LL << std::min<Ns>(failures, 5)),
                                      60000);
-    for (Ns waited = 0; waited < backoff && !sync_interrupted; waited += 100)
-      std::this_thread::sleep_for(
-          std::chrono::milliseconds(std::min<Ns>(100, backoff - waited)));
+    if (failures==0 && fetch_commands) continue;
+    // This timer services local outbox/telemetry, never an idle cloud queue
+    // fetch. A committed cloud change interrupts it immediately.
+    const auto waiting_generation=failures>0?changes.generation():seen;
+    for (Ns waited=0;waited<backoff && !sync_interrupted;waited+=100) {
+      const auto delay=std::chrono::milliseconds(std::min<Ns>(100,backoff-waited));
+      if (failures>0) std::this_thread::sleep_for(delay);
+      else changes.wait({},waiting_generation,delay);
+      if (failures==0 && changes.generation()!=waiting_generation) break;
+    }
   }
+  notifications.request_stop();model_sync.request_stop();changes.notify();
   ::signal(SIGINT, previous_interrupt);
   ::signal(SIGTERM, previous_terminate);
   return {{"status", "stopped"}};

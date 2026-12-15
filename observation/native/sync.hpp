@@ -26,7 +26,7 @@ public:
   WorkflowConnector(Store store, std::string robot_id,
                     WorkflowTransport &transport,
                     IncidentCapture incident_capture = {});
-  Json cycle(bool heartbeat = false);
+  Json cycle(bool heartbeat = false, bool fetch_commands = true);
 
 private:
   Store store_;

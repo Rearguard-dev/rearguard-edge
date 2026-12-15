@@ -1,4 +1,5 @@
 #include "events.hpp"
+#include "terminal.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -31,14 +32,15 @@ void print_event(const Json &event, bool json) {
     std::cout << event.dump() << '\n';
     return;
   }
-  std::cout << timestamp(event.value("wall_ns", 0LL)) << ' '
-            << (event.value("status", "failure") == "success" ? "SUCCESS" : "FAILURE")
-            << ' ' << event.value("component", "harness") << '.'
-            << event.value("action", "unknown");
+  std::cout << harness::terminal::styled(timestamp(event.value("wall_ns", 0LL)), harness::terminal::muted) << ' '
+            << harness::terminal::styled(event.value("status", "failure") == "success" ? "SUCCESS" : "FAILURE",
+                event.value("status", "failure") == "success" ? harness::terminal::bronze : harness::terminal::red)
+            << ' ' << harness::terminal::safe(event.value("component", "harness")) << '.'
+            << harness::terminal::safe(event.value("action", "unknown"));
   const auto &detail = event.value("detail", Json::object());
   if (detail.is_object()) {
     if (detail.contains("message") && detail["message"].is_string())
-      std::cout << " — " << detail["message"].get<std::string>();
+      std::cout << " — " << harness::terminal::safe(detail["message"].get<std::string>());
     else if (!detail.empty())
       std::cout << ' ' << detail.dump();
   }
@@ -127,6 +129,8 @@ int events_main(int argc, char **argv) {
       }
       else throw std::runtime_error("usage: rearguard events [--after N] [--follow] [--json]");
     }
+    if (!json && harness::terminal::interactive()) harness::terminal::heading("Events");
+    bool printed = false;
     following = 1;
     const auto old_int = ::signal(SIGINT, stop_following);
     const auto old_term = ::signal(SIGTERM, stop_following);
@@ -134,16 +138,18 @@ int events_main(int argc, char **argv) {
       const auto events = read_events(after);
       for (const auto &event : events) {
         print_event(event, json);
+        printed = true;
         after = std::max(after, event.value("index", after));
       }
       std::cout.flush();
       if (follow && following) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     } while (follow && following);
+    if (!json && !printed) harness::terminal::line("No events recorded in this view.");
     ::signal(SIGINT, old_int);
     ::signal(SIGTERM, old_term);
     return 0;
   } catch (const std::exception &error) {
-    std::cerr << "harness events: " << error.what() << '\n';
+    harness::terminal::error("events", error.what());
     return 1;
   }
 }

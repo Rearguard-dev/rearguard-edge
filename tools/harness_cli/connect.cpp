@@ -1,4 +1,5 @@
 #include "connect.hpp"
+#include "terminal.hpp"
 #include "setup_scan.hpp"
 
 #include <curl/curl.h>
@@ -38,12 +39,10 @@ volatile sig_atomic_t interrupted = 0;
 void handle_interrupt(int) { interrupted = 1; }
 
 bool supports_color() {
-    const char* term = std::getenv("TERM");
-    return ::isatty(STDOUT_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr &&
-           (term == nullptr || std::strcmp(term, "dumb") != 0);
+    return harness::terminal::color();
 }
 
-bool is_interactive() { return ::isatty(STDOUT_FILENO) != 0; }
+bool is_interactive() { return harness::terminal::interactive(); }
 
 const char* paint(bool enabled, const char* code) { return enabled ? code : ""; }
 
@@ -192,7 +191,7 @@ bool report_scan_event(const std::string& api_url, const std::string& anon_key,
         const auto request_bytes = request.dump().size();
         std::fprintf(stderr,
                      "error: could not stream setup scan event (%zu bytes): %s\n",
-                     request_bytes, response_message(result).c_str());
+                     request_bytes, harness::terminal::safe(response_message(result)).c_str());
     }
     return false;
 }
@@ -253,7 +252,7 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
     } else {
         const bool color = supports_color();
         std::printf("  %s›%s %s3.%s Discovering the ROS 2 graph automatically\n",
-                    paint(color, "\033[1;36m"), paint(color, "\033[0m"),
+                    paint(color, harness::terminal::bronze), paint(color, "\033[0m"),
                     paint(color, "\033[1m"), paint(color, "\033[0m"));
         std::printf("    Domains 0–232 in order · %d concurrent · %d ms discovery window\n",
                     batch_size, discovery_settle_ms);
@@ -281,8 +280,8 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                 if (confirmation) {
                     const int domain_id = first;
                     if (!options.json) {
-                        std::printf("\r\033[K    Verifying candidate domain %d · %d ms thorough scan\n",
-                                    domain_id, discovery_settle_ms);
+                        std::printf("%s    Verifying candidate domain %d · %d ms thorough scan\n",
+                                    is_interactive() ? "\r\033[K" : "", domain_id, discovery_settle_ms);
                         std::fflush(stdout);
                     }
                 } else {
@@ -293,7 +292,7 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                         const int before_progress = (completed * 100) / kDomainCount;
                         constexpr int kBarWidth = 24;
                         const int filled = (before_progress * kBarWidth) / 100;
-                        std::printf("\r\033[K    %s%c%s [", paint(color, "\033[1;36m"),
+                        std::printf("\r\033[K    %s%c%s [", paint(color, harness::terminal::bronze),
                                     frames[static_cast<unsigned int>(sequence) % 4U],
                                     paint(color, "\033[0m"));
                         for (int cell = 0; cell < kBarWidth; ++cell)
@@ -326,7 +325,7 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                 } else if (is_interactive()) {
                     constexpr int kBarWidth = 24;
                     const int filled = (progress * kBarWidth) / 100;
-                    std::printf("\r\033[K    %s›%s [", paint(supports_color(), "\033[1;36m"),
+                    std::printf("\r\033[K    %s›%s [", paint(supports_color(), harness::terminal::bronze),
                                 paint(supports_color(), "\033[0m"));
                     for (int cell = 0; cell < kBarWidth; ++cell)
                         std::printf("%c", cell < filled ? '=' : ' ');
@@ -360,7 +359,7 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                                          .c_str());
             } else {
                 std::fprintf(stderr, "%s  ✗ 3. %s\n", is_interactive() ? "\r\033[K" : "",
-                             message.c_str());
+                             harness::terminal::safe(message).c_str());
                 std::fprintf(stderr, "  Setup is paused until ROS 2 is active and a sample can be captured.\n");
             }
             return 1;
@@ -383,22 +382,22 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
         } else {
             std::printf("%s  %s✓%s %s3.%s ROS 2 discovery complete · %zu active domain(s)\n",
                         is_interactive() ? "\r\033[K" : "",
-                        paint(supports_color(), "\033[1;32m"),
+                        paint(supports_color(), harness::terminal::bronze),
                         paint(supports_color(), "\033[0m"),
                         paint(supports_color(), "\033[1m"),
                         paint(supports_color(), "\033[0m"), inventory["domains"].size());
             if (final_synced) {
                 std::printf("  %s✓%s %s4.%s Discovery profile synced\n\n",
-                            paint(supports_color(), "\033[1;32m"),
+                            paint(supports_color(), harness::terminal::bronze),
                             paint(supports_color(), "\033[0m"),
                             paint(supports_color(), "\033[1m"),
                             paint(supports_color(), "\033[0m"));
                 std::printf("  %s✓ Device setup is ready.%s Continue in your browser.\n",
-                            paint(supports_color(), "\033[1;32m"),
+                            paint(supports_color(), harness::terminal::bronze),
                             paint(supports_color(), "\033[0m"));
             } else {
                 std::printf("  %s!%s %s4.%s Discovery finished, but cloud sync failed\n",
-                            paint(supports_color(), "\033[1;33m"),
+                            paint(supports_color(), harness::terminal::bronze),
                             paint(supports_color(), "\033[0m"),
                             paint(supports_color(), "\033[1m"),
                             paint(supports_color(), "\033[0m"));
@@ -419,7 +418,7 @@ int run_automatic_setup_scan(const ConnectOptions& options, const std::string& a
                                      .c_str());
         } else {
             std::fprintf(stderr, "%s  ✗ 3. Automatic ROS 2 discovery failed: %s\n",
-                         is_interactive() ? "\r\033[K" : "", message.c_str());
+                         is_interactive() ? "\r\033[K" : "", harness::terminal::safe(message).c_str());
         }
         return 1;
     }
@@ -522,7 +521,7 @@ int run_connect(const ConnectOptions& options) {
     const Json start = first_row(started);
     if (!start.contains("pairing_id") || !start.contains("user_code")) {
         std::fprintf(stderr, "error: could not start device pairing: %s\n",
-                     response_message(started).c_str());
+                     harness::terminal::safe(response_message(started)).c_str());
         return 1;
     }
 
@@ -538,15 +537,15 @@ int run_connect(const ConnectOptions& options) {
                                  .c_str());
     } else {
         const bool color = supports_color();
-        std::printf("%sRearguard%s  %sDevice pairing%s\n\n", paint(color, "\033[1;36m"),
+        std::printf("%srearguard%s  %sDevice pairing%s\n\n", paint(color, harness::terminal::bronze),
                     paint(color, "\033[0m"), paint(color, "\033[2m"),
                     paint(color, "\033[0m"));
         std::printf("  %s1.%s In your signed-in browser, open %sConnect your robot%s\n",
-                    paint(color, "\033[1;36m"), paint(color, "\033[0m"),
+                    paint(color, harness::terminal::bronze), paint(color, "\033[0m"),
                     paint(color, "\033[1m"), paint(color, "\033[0m"));
-        std::printf("  %s2.%s Enter this one-time code:\n\n", paint(color, "\033[1;36m"),
+        std::printf("  %s2.%s Enter this one-time code:\n\n", paint(color, harness::terminal::bronze),
                     paint(color, "\033[0m"));
-        std::printf("       %s%s%s\n\n", paint(color, "\033[1;97;44m"), display_code.c_str(),
+        std::printf("       %s%s%s\n\n", paint(color, harness::terminal::bold), harness::terminal::safe(display_code).c_str(),
                     paint(color, "\033[0m"));
         std::printf("  %s•%s This code expires in 10 minutes. Press Ctrl-C to cancel.\n",
                     paint(color, "\033[2m"), paint(color, "\033[0m"));
@@ -557,11 +556,12 @@ int run_connect(const ConnectOptions& options) {
     const auto previous_handler = ::signal(SIGINT, handle_interrupt);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
     unsigned int spinner_frame = 0;
+    if (!options.json && !is_interactive()) std::printf("  Waiting for browser approval...\n");
     while (!interrupted && std::chrono::steady_clock::now() < deadline) {
-        if (!options.json) {
+        if (!options.json && is_interactive()) {
             const bool color = supports_color();
             static constexpr char frames[] = {'|', '/', '-', '\\'};
-            std::printf("\r  %s%c%s Waiting for browser approval...", paint(color, "\033[1;36m"),
+            std::printf("\r  %s%c%s Waiting for browser approval...", paint(color, harness::terminal::bronze),
                         frames[spinner_frame++ % 4U], paint(color, "\033[0m"));
             std::fflush(stdout);
         }
@@ -574,7 +574,7 @@ int run_connect(const ConnectOptions& options) {
         if (!poll.contains("status")) {
             if (polled.status >= 400 || !polled.error.empty()) {
                 std::fprintf(stderr, "error: pairing check failed: %s\n",
-                             response_message(polled).c_str());
+                             harness::terminal::safe(response_message(polled)).c_str());
                 ::signal(SIGINT, previous_handler);
                 return 1;
             }
@@ -601,7 +601,7 @@ int run_connect(const ConnectOptions& options) {
                                                          kDefaultBackendUrl)}};
         if (!save_credentials(credentials, credential_path, save_error)) {
             std::fprintf(stderr, "error: paired, but could not save credentials: %s\n",
-                         save_error.c_str());
+                         harness::terminal::safe(save_error).c_str());
             ::signal(SIGINT, previous_handler);
             return 1;
         }
@@ -616,14 +616,14 @@ int run_connect(const ConnectOptions& options) {
             const bool color = supports_color();
             std::printf("%s  %s✓%s %s1.%s Connected as %s%s%s\n",
                         is_interactive() ? "\r\033[K" : "",
-                        paint(color, "\033[1;32m"),
+                        paint(color, harness::terminal::bronze),
                         paint(color, "\033[0m"), paint(color, "\033[1m"),
-                        paint(color, "\033[0m"), paint(color, "\033[1m"), device_name.c_str(),
+                        paint(color, "\033[0m"), paint(color, "\033[1m"), harness::terminal::safe(device_name).c_str(),
                         paint(color, "\033[0m"));
             std::printf("  %s✓%s %s2.%s Device credential saved to %s\n",
-                        paint(color, "\033[1;32m"), paint(color, "\033[0m"),
+                        paint(color, harness::terminal::bronze), paint(color, "\033[0m"),
                         paint(color, "\033[1m"), paint(color, "\033[0m"),
-                        credential_path.c_str());
+                        harness::terminal::safe(credential_path).c_str());
         }
         harness::observation::record_event(
             "connect", "pairing", "success",
@@ -636,13 +636,13 @@ int run_connect(const ConnectOptions& options) {
             harness::observation::record_event("service", "auto_start", "success", service);
             if (!options.json)
                 std::printf("  Harness service verified running on ROS domain %lld "
-                            "(inspect with `rearguard service status`).\n",
+                            "(inspect with `rearguard status`).\n",
                             service.value("domain_id", -1LL));
         } catch (const std::exception& error) {
             harness::observation::record_event(
                 "service", "auto_start", "failure", {{"message", error.what()}});
             std::fprintf(stderr, "error: paired, but could not start harness service: %s\n",
-                         error.what());
+                         harness::terminal::safe(error.what()).c_str());
             return 1;
         }
         return scan_result;

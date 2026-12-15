@@ -293,6 +293,7 @@ add_executable(harness_cli
   tools/harness_cli/main.cpp
   tools/harness_cli/connect.cpp
   tools/harness_cli/help.cpp
+  tools/harness_cli/operator.cpp
   tools/harness_cli/purge.cpp
   tools/harness_cli/uninstall.cpp
   tools/harness_cli/update.cpp)
@@ -300,7 +301,7 @@ set_target_properties(harness_cli PROPERTIES OUTPUT_NAME rearguard)
 target_include_directories(harness_cli PRIVATE src tools/harness_cli)
 target_link_libraries(harness_cli PRIVATE
   harness_observation harness_kernel_core harness_profile_lib harness_mcap harness_replay harness_format harness_proto
-  protobuf::libprotobuf yaml-cpp::yaml-cpp harness_flags CURL::libcurl OpenSSL::Crypto ${CMAKE_DL_LIBS})
+  protobuf::libprotobuf yaml-cpp::yaml-cpp harness_flags CURL::libcurl OpenSSL::Crypto ${HARNESS_SQLITE_TARGET} ${CMAKE_DL_LIBS})
 target_compile_definitions(harness_cli PRIVATE
   HARNESS_CRITIC_LIB_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   REARGUARD_VERSION="${PROJECT_VERSION}")
@@ -391,6 +392,9 @@ if(HARNESS_BUILD_TESTS)
   add_test(NAME harness_update_tests
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/update_test.py
       $<TARGET_FILE:harness_cli> ${CMAKE_CURRENT_SOURCE_DIR}/scripts/install.sh)
+  add_test(NAME harness_operator_cli_tests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/operator_cli_test.py
+      $<TARGET_FILE:harness_cli>)
   add_test(NAME harness_cli_lifecycle_tests
     COMMAND ${CMAKE_COMMAND}
       -DCLI=$<TARGET_FILE:harness_cli>

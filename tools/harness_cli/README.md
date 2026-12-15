@@ -1,5 +1,50 @@
 # `rearguard`
 
+The edge CLI for operating a connected robot and inspecting its profile and incidents.
+
+```bash
+rearguard connect                     # pair, discover ROS, start the supervisor
+rearguard start
+rearguard status                      # service, critic and recovery state
+rearguard stop
+rearguard events --follow
+rearguard profile                     # embodiment, propositions and recoveries
+rearguard history --hours 1           # newest incidents first
+rearguard investigate <incident-id>   # capture, evidence and local review status
+rearguard help
+rearguard --version
+```
+
+`profile`, `history` and `investigate` read the supervisor-selected local profile.
+They do not pair, sync, modify a profile, approve a recovery or activate hardware.
+`--store DIR` explicitly inspects another local workflow store. `--json` returns
+structured output. `history` defaults to 24 hours and 50 records; use `--hours 0`
+for all local incidents and `--limit N` to change the page size.
+
+Profile modes describe configured `online`/`shadow` settings. They do not prove
+that the observer or recovery controller is running. The selected profile is
+called active only while the supervisor reports running monitoring with a recent
+status. Runtime readiness remains separate. Last-hour counts use frozen capture
+wall timestamps and frozen detection modes; operator reports and test injections
+are not counted as model detections. Records without wall time are displayed as
+unknown and excluded from hourly totals. History is local to the selected profile;
+it does not claim cloud-wide completeness. Investigation shows local review and
+artifact state, with approvals and full adjudication continuing in the web app.
+
+Terminal output uses a shared bronze accent (`#b9824d`), inherited terminal text
+and background, whitespace separation and text status labels. Color is disabled
+when piped, with `NO_COLOR`, or with `TERM=dumb`. Long operator results wrap to
+the terminal width. JSON remains uncolored.
+
+The installer and supervisor retain an internal `service` interface, including
+the uploader. Low-level profile validation, hashing, replay, ABI and observation
+entry points remain callable for existing automation; they are absent from public
+help. Public lifecycle commands are `start`, `status` and `stop`; scripts using the
+top-level lifecycle commands should pass `--json`. `scan` and
+`workflow` retain their existing behavior pending a separate review.
+
+## Internal compatibility reference
+
 The operator-facing surface of the harness kernel: validate a Harness Profile,
 replay a trace through the gate, and inspect or compare the MCAP episodes that
 come out.
@@ -45,8 +90,8 @@ rearguard purge [--dry-run] [--yes] [--json]
 rearguard uninstall [--prefix <dir>] [--dry-run] [--yes] [--json]
 ```
 
-`rearguard help` prints the complete command and subcommand reference with an
-example for every entry. `rearguard --help` is an alias.
+`rearguard help` prints the public command menu. `rearguard --help` is an alias.
+Use `rearguard <command> --help` for public command options and examples.
 
 ### `scan setup` / `scan runtime`
 

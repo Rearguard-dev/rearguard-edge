@@ -19,31 +19,18 @@ if(NOT HELP_RESULT EQUAL 0)
   message(FATAL_ERROR "help command failed: ${HELP_ERROR}${HELP_OUTPUT}")
 endif()
 foreach(EXPECTED
-    "rearguard start"
-    "rearguard stop"
-    "rearguard purge"
-    "rearguard connect"
-    "rearguard events"
-    "rearguard validate"
-    "rearguard show"
-    "rearguard replay"
-    "rearguard verify"
-    "rearguard hash"
-    "rearguard diff"
-    "rearguard abi"
-    "rearguard scan setup"
-    "rearguard scan runtime"
-    "rearguard observe start"
-    "rearguard observe candidate"
-    "rearguard observe activate"
-    "rearguard workflow init"
-    "rearguard workflow apply"
-    "rearguard workflow sync-once"
-    "rearguard service uploader"
-    "rearguard uninstall")
+    "connect" "start" "status" "stop" "events"
+    "profile" "history" "investigate" "scan" "workflow"
+    "update" "purge" "uninstall" "--version")
   string(FIND "${HELP_OUTPUT}" "${EXPECTED}" FOUND_AT)
   if(FOUND_AT EQUAL -1)
     message(FATAL_ERROR "help output omitted ${EXPECTED}")
+  endif()
+endforeach()
+foreach(HIDDEN "service uploader" "service start" "service status" "service stop" "validate" "replay" "observe")
+  string(FIND "${HELP_OUTPUT}" "${HIDDEN}" FOUND_AT)
+  if(NOT FOUND_AT EQUAL -1)
+    message(FATAL_ERROR "public help exposed ${HIDDEN}")
   endif()
 endforeach()
 if(EXISTS "${STATE_ROOT}/events.jsonl")
@@ -60,13 +47,13 @@ execute_process(
   OUTPUT_VARIABLE START_HELP_OUTPUT
   ERROR_VARIABLE START_HELP_ERROR)
 if(NOT START_HELP_RESULT EQUAL 0 OR
-   NOT START_HELP_OUTPUT MATCHES "rearguard service start")
+   NOT START_HELP_OUTPUT MATCHES "rearguard start")
   message(FATAL_ERROR "start alias help failed: ${START_HELP_ERROR}${START_HELP_OUTPUT}")
 endif()
 
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env "REARGUARD_STATE_DIR=${STATE_ROOT}"
-          "${CLI}" stop
+          "${CLI}" stop --json
   RESULT_VARIABLE STOP_RESULT
   OUTPUT_VARIABLE STOP_OUTPUT
   ERROR_VARIABLE STOP_ERROR)

@@ -20,6 +20,8 @@
 #include "harness/harness_kernel.h"
 #include "harness/v1/enforcement.pb.h"
 #include "help.hpp"
+#include "operator.hpp"
+#include "terminal.hpp"
 #include "mcap/reader.hpp"
 #include "profile/loader.hpp"
 #include "profile/validator.hpp"
@@ -742,31 +744,7 @@ int cmd_diff(const std::string& path_a, const std::string& path_b, bool json) {
 }
 
 void print_usage() {
-    std::fprintf(stderr,
-                  "usage:\n"
-                  "  rearguard help\n"
-                  "  rearguard --version\n"
-                  "  rearguard validate <profile.yaml> [--json]\n"
-                  "  rearguard show <profile.yaml> [--json]\n"
-                  "  rearguard replay --profile <profile.yaml> --trace <trace.jsonl> "
-                  "[--out <episode.mcap>] [--critic-lib-dir <dir>] [--json]\n"
-                  "  rearguard verify <episode.mcap> [--expect-hash <hex>] [--json]\n"
-                  "  rearguard hash <profile.yaml> [--json]\n"
-                  "  rearguard hash --joints <j0,j1,j2> [--json]\n"
-                  "  rearguard diff <a.mcap> <b.mcap> [--json]\n"
-                  "  rearguard abi\n"
-                  "  rearguard connect [--name <device-name>] [--scan-settle-ms 5000] "
-                  "[--scan-parallelism 16] [--json]\n"
-                  "  rearguard start [service options]\n"
-                  "  rearguard stop\n"
-                  "  rearguard purge [--dry-run] [--yes] [--json]\n"
-                  "  rearguard service <start|status|stop> [options]\n"
-                  "  rearguard events [--after N] [--follow] [--json]\n"
-                  "  rearguard scan <setup|runtime> [options]\n"
-                  "  rearguard observe <start|profile|status|capture|windows|promote|proposals> [options]\n"
-                  "  rearguard workflow <init|show|outbox|artifact|apply|export-window|generation-request|recipe-request|recovery-capabilities|sync|sync-once> [options]\n"
-                  "  rearguard update [--version VERSION] [--check]\n"
-                  "  rearguard uninstall [--prefix <dir>] [--dry-run] [--yes] [--json]\n");
+    std::fprintf(stderr, "Use rearguard help for commands, or rearguard <command> --help.\n");
 }
 
 // Shared by the commands that take a fixed number of positional arguments, so
@@ -782,8 +760,8 @@ bool expect_exact_args(int argc, int wanted, const char* command) {
 
 int run_main(int argc, char** argv) {
     if (argc < 2) {
-        print_usage();
-        return 1;
+        harness::cli::print_help();
+        return 0;
     }
     const std::string cmd = argv[1];
 
@@ -796,6 +774,19 @@ int run_main(int argc, char** argv) {
         return 0;
     }
 
+    if (cmd == "service" && (argc == 2 || std::string(argv[argc - 1]) == "--help")) {
+        harness::cli::print_command_help("service");
+        return argc == 2 ? 1 : 0;
+    }
+
+    if (argc == 3 && std::string(argv[2]) == "--help" &&
+        harness::cli::print_command_help(cmd)) return 0;
+
+    if (cmd == "profile" || cmd == "history" || cmd == "investigate")
+        return harness::cli::operator_main(cmd, argc - 2, argv + 2);
+    if (cmd == "status" || cmd == "start" || cmd == "stop")
+        return harness::cli::lifecycle_main(cmd, argc - 2, argv + 2);
+
     if (cmd == "--version") {
         if (!expect_exact_args(argc, 0, "--version")) {
             print_usage();
@@ -807,13 +798,6 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "scan" || cmd == "observe" || cmd == "workflow" || cmd == "service") {
         return harness::observation::command_main(cmd, argc - 2, argv + 2);
-    }
-
-    // Operator-friendly aliases. Keep the service group for backwards
-    // compatibility and scripting, while making the common lifecycle actions
-    // discoverable at the top level.
-    if (cmd == "start" || cmd == "stop") {
-        return harness::observation::command_main("service", argc - 1, argv + 1);
     }
 
     if (cmd == "events") {
@@ -1023,6 +1007,7 @@ int run_main(int argc, char** argv) {
         opts.dry_run = dry_run;
         opts.assume_yes = assume_yes;
         opts.json = json;
+        if (!json) harness::terminal::heading("Uninstall");
         return harness::cli::run_uninstall(opts);
     }
 
@@ -1040,6 +1025,7 @@ int run_main(int argc, char** argv) {
             print_usage();
             return 1;
         }
+        if (!opts.json) harness::terminal::heading("Purge local state");
         return harness::cli::run_purge(opts);
     }
 
@@ -1055,12 +1041,13 @@ int main(int argc, char** argv) {
     harness::observation::bootstrap_ros_environment();
     harness::observation::set_service_executable(argv[0]);
     const int result = run_main(argc, argv);
-    // Uninstall and purge remove the audit/state root itself. Recording the
-    // generic CLI completion event afterwards would recreate events.jsonl.
-    if (argc > 1 && (std::string(argv[1]) == "uninstall" ||
-                     std::string(argv[1]) == "purge" ||
-                     std::string(argv[1]) == "help" ||
-                     std::string(argv[1]) == "--help"))
+    // Inspection and help must not alter the journal they are inspecting.
+    const std::string command = argc > 1 ? argv[1] : "";
+    const bool help = std::any_of(argv + 1, argv + argc,
+        [](const char *arg) { return std::string(arg) == "--help"; });
+    if (argc == 1 || help || command == "help" || command == "--version" ||
+        command == "profile" || command == "history" || command == "investigate" ||
+        command == "status" || command == "events" || command == "uninstall" || command == "purge")
         return result;
     try {
         harness::observation::record_event(

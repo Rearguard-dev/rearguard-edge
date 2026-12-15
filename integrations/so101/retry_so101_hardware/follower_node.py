@@ -49,7 +49,7 @@ class FollowerNode(Node):
             source_hash.update(name.encode());source_hash.update(Path(__file__).with_name(name).read_bytes())
         self.driver_source_hash = source_hash.hexdigest()
         recovery_path = self.get_parameter('recovery_binding_path').value
-        recovery_snapshot = installed_snapshot(recovery_path)
+        recovery_snapshot = self._load_recovery_snapshot(recovery_path)
         if recovery_snapshot is not None:
             from controller_manager_msgs.msg import ControllerState
             from controller_manager_msgs.srv import ListControllers, SwitchController
@@ -137,6 +137,7 @@ class FollowerNode(Node):
             self.recovery_authority.command_topic if self.recovery_authority else '/arm_controller/commands',
             self._on_command, 10
         )
+        self.recovery_status_pub = self.create_publisher(String, '/so101/recovery_status', gate_qos)
         if self.recovery_authority:
             action_topics = [t['name'] for t in recovery_snapshot['binding'].get('topics',[])
                              if t.get('role') == 'action']
@@ -146,7 +147,6 @@ class FollowerNode(Node):
                 # Preserve the trained critic's immutable action input. This
                 # topic has no motor subscriber in managed arbitration mode.
                 self.action_observation_pub = self.create_publisher(Float64MultiArray,action_topics[0],10)
-            self.recovery_status_pub = self.create_publisher(String, '/so101/recovery_status', gate_qos)
             self.create_service(self.list_controllers_type, '/' + self.recovery_authority.manager + '/list_controllers',
                                 self._list_controllers)
             self.create_service(self.switch_controller_type, '/' + self.recovery_authority.manager + '/switch_controller',
@@ -175,6 +175,20 @@ class FollowerNode(Node):
             "Inspect /joint_states, then call /so101/enable explicitly."
         )
 
+    def _load_recovery_snapshot(self, path):
+        # Bring-up must provide observations even before recovery is deployed.
+        # Retain a hard arming interlock; never reinterpret an error as shadow.
+        self.recovery_setup_error = None
+        try:
+            return installed_snapshot(path)
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            self.recovery_setup_error = str(exc)
+            self.get_logger().error(
+                'Recovery unavailable; ROS observations remain enabled, arming is blocked: '
+                + self.recovery_setup_error
+                + '. Resolve recovery installation, then restart the robot stack.')
+            return None
+
     def _publish_armed(self) -> None:
         self.armed_pub.publish(Bool(data=self.armed))
 
@@ -184,7 +198,7 @@ class FollowerNode(Node):
     def _set_enabled(self, request: SetBool.Request, response: SetBool.Response):
         if request.data and not self._enforcement_can_arm():
             response.success = False
-            response.message = 'arm refused: waiting for the installed online recovery and fresh observer/workcell lease'
+            response.message = 'arm refused: ' + (getattr(self, 'recovery_setup_error', None) or 'waiting for the installed online recovery and fresh observer/workcell lease')
             return response
         if request.data and not self.healthy:
             self.armed = False
@@ -269,11 +283,11 @@ class FollowerNode(Node):
 
     def _enforcement_ready(self):
         lease = getattr(self,'enforcement_lease',None)
-        return lease is None or lease.ready(self.get_clock().now().nanoseconds,time.monotonic_ns())
+        return not getattr(self,'recovery_setup_error',None) and (lease is None or lease.ready(self.get_clock().now().nanoseconds,time.monotonic_ns()))
 
     def _enforcement_can_arm(self):
         lease = getattr(self,'enforcement_lease',None)
-        return lease is None or lease.can_arm(self.get_clock().now().nanoseconds,time.monotonic_ns())
+        return not getattr(self,'recovery_setup_error',None) and (lease is None or lease.can_arm(self.get_clock().now().nanoseconds,time.monotonic_ns()))
 
     def _enforcement_hold(self):
         # The serial I/O owner enforces this even if policy/harness processes die.
@@ -401,6 +415,12 @@ class FollowerNode(Node):
     def _publish_recovery_status(self):
         authority = self.recovery_authority
         if authority is None:
+            if getattr(self, 'recovery_setup_error', None):
+                self.recovery_status_pub.publish(String(data=json.dumps({
+                    'schema_version': 1, 'kind': 'so101_serial_authority_status',
+                    'armed': self.armed, 'healthy': self.healthy,
+                    'nominal_output_allowed': False, 'recovery_setup_error': self.recovery_setup_error,
+                })))
             return
         ready = self._authority_ready()
         report = {

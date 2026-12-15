@@ -5,6 +5,7 @@
 #include "runtime.hpp"
 #include "controller_handover.hpp"
 #include "sync.hpp"
+#include "change_notifications.hpp"
 #include "service.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -250,6 +251,7 @@ struct FakeWorkflowTransport final : WorkflowTransport {
   std::vector<Json> uploads;
   std::vector<Json> enforcement_uploads;
   bool fail_upload = false;
+  unsigned pending_calls = 0;
   void upload(const std::string &robot_id, const Json &snapshot,
               const Json &receipts) override {
     if (fail_upload) throw std::runtime_error("offline");
@@ -258,6 +260,7 @@ struct FakeWorkflowTransport final : WorkflowTransport {
                        {"receipts", receipts}});
   }
   Json pending(const std::string &) override {
+    ++pending_calls;
     const auto result = commands;
     commands = Json::array();
     return result;
@@ -267,6 +270,33 @@ struct FakeWorkflowTransport final : WorkflowTransport {
     enforcement_uploads.push_back({{"robot_id", robot_id}, {"records", records}});
   }
 };
+void change_notification_tests() {
+  ChangeSignal changes;
+  const auto seen=changes.generation();
+  unsigned calls=0;
+  ChangeStreamDecoder stream([&]{++calls;changes.notify();});
+  const std::string input=": keepalive\r\n\r\nevent: profile.changed\r\ndata: {}\r\n\r\n";
+  for (const char c:input) stream.receive(&c,1);
+  check(calls==1 && changes.generation()!=seen,"fragmented notification wakes sync; keepalives do not");
+  const std::string ignored="event: other\ndata: {}\n\nevent: profile.changed\n\n";
+  stream.receive(ignored.data(),ignored.size());
+  check(calls==1,"unrelated or incomplete invalidations never fetch");
+  const auto fetching=changes.generation();
+  const std::string event="event: profile.changed\ndata: {}\n\n";
+  stream.receive(event.data(),event.size());
+  check(changes.generation()!=fetching,"change during fetch remains pending");
+  rejects([&]{stream.receive(std::string(8193,'x').data(),8193);},"oversized");
+  Fixture sync;
+  FakeWorkflowTransport transport;
+  WorkflowConnector connector(sync.store,"00000000-0000-4000-8000-000000000100",transport);
+  connector.cycle(true);
+  const auto uploads=transport.uploads.size();
+  for(unsigned i=0;i<5;++i) connector.cycle(true,false);
+  check(transport.pending_calls==1 && transport.uploads.size()==uploads,
+        "idle maintenance never polls the cloud queue or uploads unchanged snapshots");
+  connector.cycle(true,true);
+  check(transport.pending_calls==2,"notification or reconnect explicitly fetches durable queue");
+}
 void capture_context_tests() {
   Fixture f;
   auto snapshot = f.store.snapshot();
@@ -1432,6 +1462,7 @@ void runtime_tests() {
 int main() {
   try {
     event_tests();
+    change_notification_tests();
     check(encoded(Json::parse(
               "{\"z\":1e-5,\"a\":1e15,\"x\":1e16,\"unicode\":\"α\"}")) ==
               "{\"a\":1000000000000000.0,\"unicode\":\"\\u03b1\",\"x\":1e+16,"

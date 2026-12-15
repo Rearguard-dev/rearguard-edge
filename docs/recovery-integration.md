@@ -82,9 +82,13 @@ deployment identities and their shared execution overlay. It verifies artifact
 hashes and current approvals; incompatible overlays, missing online deployments,
 stale guidance and missing artifacts produce explicit blockers. The original
 observation binding is preserved. An installation receipt is refreshed every
-supervisor iteration; a receipt older than ten seconds cannot start a driver or
-policy. Changing the online topology requires restarting the disarmed robot and
-policy. Running instances do not adopt new controllers while moving.
+supervisor iteration. Missing, blocked, invalid or stale receipts do not stop
+ROS bring-up: the follower continues publishing measured joints while disarmed
+and reports the recovery blocker on `/so101/recovery_status`. Arming remains
+blocked, and live policy startup still requires an approved installation. After
+resolving the receipt, restart the disarmed robot and policy to load it. Running
+instances do not adopt new controllers while moving. Selecting a proposition
+online requests enforcement; it does not create its approved recovery deployment.
 
 The release installer attaches the packaged SO101 modules through the recognized
 hardware virtualenv, checks ROS imports and verifies that module resolution uses

@@ -1,4 +1,5 @@
 #include "update.hpp"
+#include "terminal.hpp"
 #include "service.hpp"
 #include <cerrno>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 namespace harness::cli {
 int run_update(const std::string &version, bool check_only) {
   namespace fs = std::filesystem;
+  terminal::heading(check_only ? "Check for updates" : "Update");
   try {
     if (version != "latest" && !std::regex_match(version, std::regex(
         R"(v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)")))
@@ -55,7 +57,7 @@ int run_update(const std::string &version, bool check_only) {
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
   } catch (const std::exception &error) {
-    std::cerr << "rearguard update: " << error.what() << '\n';
+    terminal::error("update", error.what());
     return 1;
   }
 }
