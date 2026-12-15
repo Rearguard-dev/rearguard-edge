@@ -10,12 +10,23 @@ namespace harness::cli {
 inline bool has_setup_sample(const nlohmann::json& domain) {
     if (!domain.contains("topics") || !domain["topics"].is_array()) return false;
     for (const auto& topic : domain["topics"]) {
-        const auto name = topic.value("name", "");
+        if (!topic.is_object()) continue;
+        const auto name_entry = topic.find("name");
+        if (name_entry == topic.end()) continue;
+        // Avoid value<string>() here: GCC 13 at -O3 diagnoses a spurious null
+        // dereference inside nlohmann/json's inlined conversion. Checked
+        // pointers also reject malformed scan entries without selecting them.
+        const auto* name = name_entry->get_ptr<const std::string*>();
+        if (name == nullptr || name->empty()) continue;
         // Every ROS node can advertise these without publishing robot data.
         // Even a CLI daemon log message must not win domain selection.
-        if (name == "/rosout" || name == "/parameter_events") continue;
-        if (topic.contains("sample") && topic["sample"].is_object() &&
-            topic["sample"].value("status", "") == "captured") return true;
+        if (*name == "/rosout" || *name == "/parameter_events") continue;
+        const auto sample = topic.find("sample");
+        if (sample == topic.end() || !sample->is_object()) continue;
+        const auto status_entry = sample->find("status");
+        if (status_entry == sample->end()) continue;
+        const auto* status = status_entry->get_ptr<const std::string*>();
+        if (status != nullptr && *status == "captured") return true;
     }
     return false;
 }

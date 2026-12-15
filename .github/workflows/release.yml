@@ -70,7 +70,21 @@ jobs:
           --template '{"version":"v2","plugins":[{"protoc_builtin":"cpp","out":"gen/cpp"}]}'
 
       - name: Isolation check
-        run: ./scripts/isolation_check.sh
+        run: |
+          isolation_log="${RUNNER_TEMP}/rearguard-isolation.log"
+          if ! ./scripts/isolation_check.sh >"${isolation_log}" 2>&1; then
+            cat "${isolation_log}"
+            grep -E 'FAILED:|fatal error:|error:|CMake Error|tests failed|ninja: build stopped|^FAIL:' "${isolation_log}" |
+              tail -20 |
+              while IFS= read -r failure; do
+                failure="${failure//'%'/'%25'}"
+                failure="${failure//$'\r'/'%0D'}"
+                failure="${failure//$'\n'/'%0A'}"
+                echo "::error title=Isolation check failed::${failure}"
+              done
+            exit 1
+          fi
+          cat "${isolation_log}"
 
       - name: Install pinned native model runtime
         run: |

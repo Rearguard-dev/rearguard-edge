@@ -123,6 +123,24 @@ void empty_sweep() {
     check(f.inventory["domains"].empty() && !f.inventory["scan"].contains("selected_domain_id"),
           "empty sweep fabricated a domain");
 }
+
+void malformed_samples_do_not_select_a_domain() {
+    using harness::cli::has_setup_sample;
+    check(!has_setup_sample(Json::object()), "missing topics selected a domain");
+    check(!has_setup_sample({{"topics", Json::object()}}), "non-array topics selected a domain");
+    const Json malformed = Json::array({nullptr, 42, "topic",
+        {{"sample", {{"status", "captured"}}}},
+        {{"name", nullptr}, {"sample", {{"status", "captured"}}}},
+        {{"name", 42}, {"sample", {{"status", "captured"}}}},
+        topic("", "captured"), {{"name", "/joint_states"}},
+        {{"name", "/joint_states"}, {"sample", nullptr}},
+        {{"name", "/joint_states"}, {"sample", Json::object()}},
+        {{"name", "/joint_states"}, {"sample", {{"status", true}}}}});
+    check(!has_setup_sample({{"topics", malformed}}), "malformed sample selected a domain");
+    auto mixed = malformed;
+    mixed.push_back(topic("/joint_states", "captured"));
+    check(has_setup_sample({{"topics", mixed}}), "malformed entries hid valid robot data");
+}
 } // namespace
 
 int main() {
@@ -133,6 +151,7 @@ int main() {
         robot_on_domain_zero();
         failed_sweep_preserves_errors();
         empty_sweep();
+        malformed_samples_do_not_select_a_domain();
         std::cout << "setup scan tests passed\n";
         return 0;
     } catch (const std::exception& error) {
