@@ -157,7 +157,7 @@ int main() {
   Json proposition = {{"id", "manipulation.grasp_not_established"}, {"definition", "grasp attempt completed without established hold"}};
   const auto id = proposition.at("id");
   Json selection = {{"model_id", "physical-model"}, {"profile_id", "profile"}, {"active_proposition_ids", {id}}};
-  Json gate = {{"kind", "proposition_clear"}, {"proposition_id", id}, {"query_id", "grasp-clear"}, {"recovery_id", "recovery"}};
+  Json gate = {{"kind", "workcell_ready"}, {"predicate_id","physical_ready"}, {"proposition_id", id}, {"query_id", "grasp-clear"}, {"recovery_id", "recovery"}};
   Json reference = {{"schema_version", 1}, {"kind", "physical_critic_reference"}, {"model_id", "physical-model"},
     {"profile_id", "profile"}, {"proposition_id", id}, {"proposition_hash", digest(proposition)},
     {"manifest_sha256", "manifest-hash"}, {"binding_hash", digest(binding)}, {"exit_gate", gate}};

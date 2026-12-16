@@ -7,12 +7,29 @@ Worker::~Worker() {
   thread_.join();
 }
 void Worker::submit(Job job) {
-  { std::lock_guard lock(mutex_); if (pending_) ++dropped_; pending_ = std::move(job); }
+  { std::lock_guard lock(mutex_); if (paused_) { ++dropped_; return; }
+    if (pending_) ++dropped_;
+    pending_ = std::move(job); }
   changed_.notify_one();
 }
 void Worker::reset() {
   std::lock_guard lock(mutex_);
   ++generation_; pending_.reset(); result_ = {{"status", "warming_up"}};
+}
+bool Worker::pause(std::chrono::milliseconds timeout) {
+  std::unique_lock lock(mutex_);
+  paused_ = true; ++generation_;
+  if (pending_) ++dropped_;
+  pending_.reset(); result_ = {{"status","suspended_recovery"},{"scores",Json::object()}};
+  return changed_.wait_for(lock,timeout,[this] { return !busy_; });
+}
+void Worker::resume() {
+  { std::lock_guard lock(mutex_);
+    // Resuming cannot race an inference that failed to quiesce at takeover.
+    observation::require(!busy_,"cannot resume an inference worker that is still busy");
+    ++generation_; pending_.reset(); result_={{"status","warming_up"}}; paused_=false;
+  }
+  changed_.notify_all();
 }
 Json Worker::latest(Ns now, Ns epoch, Ns max_age) {
   std::lock_guard lock(mutex_);
@@ -32,16 +49,19 @@ void Worker::run() {
     std::uint64_t generation;
     {
       std::unique_lock lock(mutex_);
-      changed_.wait(lock, [this] { return stopping_ || pending_.has_value(); });
+      changed_.wait(lock, [this] { return stopping_ || (!paused_ && pending_.has_value()); });
       if (stopping_) return;
-      generation = generation_; job = std::move(*pending_); pending_.reset();
+      generation = generation_; job = std::move(*pending_); pending_.reset(); busy_=true;
     }
     Json result;
     try { result = job(); }
     catch (const std::exception &e) { result = {{"status", "unavailable"}, {"error", e.what()}}; }
     catch (...) { result = {{"status", "unavailable"}, {"error", "unknown inference error"}}; }
-    std::lock_guard lock(mutex_);
-    if (generation == generation_) result_ = std::move(result);
+    { std::lock_guard lock(mutex_);
+      if (generation == generation_) result_ = std::move(result);
+      busy_=false;
+    }
+    changed_.notify_all();
   }
 }
 }

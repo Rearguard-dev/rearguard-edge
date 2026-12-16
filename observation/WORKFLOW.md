@@ -474,14 +474,28 @@ recovery retain a verified fallback hold, never an automatic policy release.
 Local authoring must use the saved configuration once this protocol is active.
 
 `recovery_preparation` and `recovery_installation.preparation` distinguish the
-configured action from an installed executable route. Accepted evidence stages
-a stable-ID recipe request automatically, including after incident collection;
-duplicate deliveries and mode-only changes do not create duplicate jobs. Missing
-evidence or execution topology produces concrete blockers. Recipe validation,
+configured action from an installed executable route. `controller_preparations`
+deduplicates requests by embodiment, immutable binding, action, structured action
+parameters and installed implementation identity. These records have no incident,
+failure, detector score or MCAP input. Two propositions selecting the same action
+share a controller preparation. Startup reconciliation also migrates the former
+incident-bound automatic requests, so an edge update needs no new profile edit.
+Mode-only edits and accepted failure evidence do not rebuild controllers. Missing
+execution topology produces concrete blockers. Recipe validation,
 exact-content approval, workcell facts and controller ownership remain required
 before actuation. The standard retreat recipe uses the action ID rather than
 its display label. `rearguard profile --json` exposes the configured recovery
 action and preparation independently of the approved recovery attachment.
+
+Failure inference is suspended before recovery takes command ownership. The
+worker drops queued work and results, drains its executing inference with a
+bounded wait and denies takeover if it cannot quiesce. No proposition judgments
+or failure-model jobs run during recovery or its handback. Observations,
+recording, workcell checks and ownership/watchdog processing continue. Verified
+nominal transfer resumes inference with a new temporal window containing only
+post-handback observations. Recovery faults and retained holds keep it suspended.
+Physical-model approvals must use a `workcell_ready` completion gate; a falling
+failure probability cannot release the robot or require continued inference.
 
 Roll out migration 0059 and the backend model-selection changes, then release
 and install the edge update with `rearguard update`. Nothing in this protocol

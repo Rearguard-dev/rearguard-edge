@@ -39,6 +39,7 @@ class PhysicalAdapter final:public observation::CriticAdapter {
   PropositionTriggers triggers_;
   TriggerPolicy trigger_policy_;
   bool recovery_active_ = false;
+  Ns resume_after_ = -1;
   std::uint64_t inference_submissions_=0;
   Worker worker_; // Join before destroying models and packet state.
 public:
@@ -59,11 +60,22 @@ public:
   }
   bool ready() const override{return true;}
   double recovery_cooldown_s() const override { return static_cast<double>(trigger_policy_.recovery_cooldown_ns) / 1e9; }
+  bool suspend_decisions(const observation::Observations &) override {
+    recovery_active_=true;
+    const bool idle=worker_.pause();
+    latest_["status"]="suspended_recovery";latest_["scores"]=Json::object();
+    return idle;
+  }
   void recovery_started(const observation::Observations &v) override {
     recovery_active_ = true;
     triggers_.snooze(v.receipt_ros_ns, trigger_policy_.recovery_cooldown_ns);
   }
   void recovery_completed(const observation::Observations &v) override {
+    // Takeover drained the worker. Reset temporal state before the next job;
+    // recovery frames and pre-takeover scores cannot reappear after handback.
+    processed_epoch_=-1;processed_.clear();submitted_=-1;last_result_=-1;
+    origin_=v.receipt_ros_ns;epoch_=v.epoch;resume_after_=v.receipt_ros_ns;
+    worker_.resume();latest_["status"]="warming_up";latest_["scores"]=Json::object();
     recovery_active_ = false;
     triggers_.snooze(v.receipt_ros_ns, trigger_policy_.recovery_cooldown_ns);
   }
@@ -85,6 +97,7 @@ public:
     } catch (...) { return false; }
   }
   std::optional<observation::Detection> evaluate_for_deployment(const observation::Observations &observations, const std::string &deployment) override {
+    if (recovery_active_) return std::nullopt;
     if (!approvals_.contains(deployment) || latest_.value("status", "") != "valid" || latest_.value<Ns>("epoch", -1) != observations.epoch) return std::nullopt;
     const auto &approval = approvals_.at(deployment);
     const auto id = approval.at("proposition_id").get<std::string>();
@@ -107,30 +120,24 @@ public:
     return best;
   }
   Json evaluate_exit(const observation::Observations &observations, const Json &gate) override {
-    if (gate.value("kind", "") != "proposition_clear") return nullptr;
-    for (const auto &[deployment, approval] : approvals_.items()) {
-      if (approval.at("proposition_id") != gate.value("proposition_id", "")) continue;
-      const auto current = evaluate_for_deployment(observations, deployment);
-      if (!current) return nullptr;
-      return {{"kind", "recovery_exit"}, {"query_id", gate.at("query_id")}, {"recovery_id", gate.at("recovery_id")},
-        {"deployment_id", deployment}, {"deployment_validated", true}, {"observable", true},
-        {"epoch", observations.epoch}, {"t_ns", latest_.at("t_ns")}, {"score", 1.0-current->confidence},
-        {"score_kind", "uncalibrated_proposition_clear"}};
-    }
+    (void)observations;(void)gate;
+    // Failure probability is never physical recovery completion evidence.
     return nullptr;
   }
   Json telemetry() const override{return latest_;}
   std::optional<observation::Detection> evaluate(const observation::Observations &observations) override {
+    if (recovery_active_) return std::nullopt;
     const auto now=observations.receipt_ros_ns;
-    if(epoch_!=observations.epoch || now<submitted_){worker_.reset();epoch_=observations.epoch;submitted_=-1;origin_=now;last_result_=-1;triggers_.reset();}
+    if(epoch_!=observations.epoch || now<submitted_){worker_.reset();epoch_=observations.epoch;submitted_=-1;origin_=now;last_result_=-1;resume_after_=-1;triggers_.reset();}
     const auto hz=model_.manifest().at("spec").at("decision_hz").get<double>();
     const auto tick=std::floor(static_cast<double>(now-origin_)*hz/1e9);
     const auto anchor=origin_+static_cast<Ns>(std::llround(tick*1e9/hz));
     const auto max_age=static_cast<Ns>(model_.manifest().at("preprocessing").at("max_age_s").get<double>()*1e9);
-    const bool recent=observation::has_recent_input(observations,max_age);
+    const bool recent=observation::has_recent_input(observations,max_age,resume_after_);
     if(recent && (submitted_<0 || anchor>submitted_)) {
       std::vector<observation::ObservationMessage> packets;std::map<std::string,observation::ObservationMessage> cameras;
-      for(const auto &packet:observations.messages)if(topics_.contains(packet.topic) && packet.receipt_ros_ns<=anchor) {
+      for(const auto &packet:observations.messages)if(topics_.contains(packet.topic) && packet.receipt_ros_ns<=anchor &&
+          packet.receipt_ros_ns>resume_after_) {
         if(topics_.at(packet.topic).at("role")=="camera")cameras[packet.topic]=packet;
         else packets.push_back(packet);
       }
@@ -145,7 +152,7 @@ public:
           processed_[packet.topic]=packet.receipt_ros_ns;const auto &topic=topics_.at(packet.topic);const auto role=topic.at("role").get<std::string>();
           if(role=="joint_state") {
             const auto state=decode_physical<sensor_msgs::msg::JointState>(packet);const auto source=physical_stamp(state.header.stamp);
-            if(source<0 || source>packet.receipt_ros_ns)continue;
+            if(source<0 || source>packet.receipt_ros_ns || source<=resume_after_)continue;
             require(state.name.size()==model_.joints().size(),"physical joint count differs from binding");
             std::map<std::string,std::size_t> indices;for(std::size_t i=0;i<state.name.size();++i)require(indices.emplace(state.name[i],i).second,"duplicate physical joint name");
             std::vector<float> values(model_.joints().size()*3),known(values.size());const std::vector<double> *channels[]={&state.position,&state.velocity,&state.effort};
@@ -159,11 +166,11 @@ public:
             Ns source;RgbImage rgb;
             if(packet.type=="sensor_msgs/msg/CompressedImage") {
               const auto image=decode_physical<sensor_msgs::msg::CompressedImage>(packet);source=physical_stamp(image.header.stamp);
-              if(source<0 || source>packet.receipt_ros_ns || now-source>250000000LL)continue;
+              if(source<0 || source>packet.receipt_ros_ns || source<=resume_after_ || now-source>250000000LL)continue;
               rgb=decode_jpeg(image.data);
             } else {
               const auto image=decode_physical<sensor_msgs::msg::Image>(packet);source=physical_stamp(image.header.stamp);
-              if(source<0 || source>packet.receipt_ros_ns || now-source>250000000LL)continue;
+              if(source<0 || source>packet.receipt_ros_ns || source<=resume_after_ || now-source>250000000LL)continue;
               const std::size_t w=image.width,h=image.height;const std::size_t channels=image.encoding=="mono8"?1:
                 (image.encoding=="rgb8" || image.encoding=="bgr8")?3:(image.encoding=="rgba8" || image.encoding=="bgra8")?4:0;
               require(w>0 && h>0 && w*h<=16777216 && channels && image.step>=w*channels && image.data.size()==h*image.step,"invalid physical RGB transport");
@@ -193,10 +200,6 @@ public:
     for(const auto &[id,score]:latest_.at("scores").items()) {
       const bool known=score.value("valid",false) && !score.at("score").is_null();
       triggers_.update(id,known,known && trigger_policy_.accepts(score.at("score").get<double>()),result_time);
-    }
-    if (recovery_active_) {
-      triggers_.snooze(result_time, trigger_policy_.recovery_cooldown_ns);
-      return std::nullopt;
     }
     if (const auto id=triggers_.next(result_time)) {
       const auto model=selection_.at("model_id").get<std::string>();

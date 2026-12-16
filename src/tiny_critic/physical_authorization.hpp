@@ -23,8 +23,9 @@ inline observation::Json authorize_physical_critic(const observation::Json &refe
     if (p.at("id") == id && observation::digest(p) == reference.at("proposition_hash").get<std::string>()) supported = true;
   require(supported, "physical proposition definition changed");
   const auto &gate = contract.at("exit_gate");
-  require(gate.at("kind") == "proposition_clear" && gate.at("proposition_id") == id && reference.at("exit_gate") == gate,
-          "physical critic requires an explicitly approved proposition-clear exit gate");
+  require(gate.at("kind") == "workcell_ready" && gate.at("proposition_id") == id && reference.at("exit_gate") == gate,
+          "physical recovery requires an explicitly approved workcell-ready exit gate independent of failure inference");
+  observation::required_text(gate.at("predicate_id"),"workcell completion predicate");
   require(std::isfinite(contract.at("confidence_min").get<double>()) && contract.at("confidence_min").get<double>() > 0 && contract.at("confidence_min").get<double>() <= 1,
           "approved entry threshold required");
   observation::required_text(activation.at("deployment_id"), "physical deployment id");

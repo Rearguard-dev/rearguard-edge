@@ -83,7 +83,8 @@ struct Fixture {
                                 {"artifact", artifact("evidence_mcap")}});
     return c;
   }
-  Json bundle(bool with_proposition = false, const std::string &proposition = "target_moved", double threshold = .7) {
+  Json bundle(bool with_proposition = false, const std::string &proposition = "target_moved", double threshold = .7,
+              const Json &contract_extra=Json::object()) {
     const auto c = candidate();
     Json acceptance = {{"candidate_id", c["id"]}, {"description", "failed grasp"},
                        {"guidance", "hold and reacquire"}};
@@ -116,6 +117,7 @@ struct Fixture {
                       {"confidence_min", threshold},
                       {"timeout_ms", 1000},
                       {"retry_budget", 1}}}};
+    content["contract"].update(contract_extra);
     if (j.contains("recovery_action")) content["contract"]["selected_recovery_action"]=j.at("recovery_action");
     content["validation"] =
         artifact("validation_report",
@@ -200,6 +202,10 @@ void binding_tests() {
         "only a sampled advancing clock selects simulation time");
 }
 struct FakeCritic final : CriticAdapter {
+  bool pause_ack=true;
+  int pauses=0,completions=0,exit_calls=0;
+  bool suspend_decisions(const Observations &) override { ++pauses;return pause_ack; }
+  void recovery_completed(const Observations &) override { ++completions; }
   bool exit_observable = true;
   bool consume_monitor = false, monitor_consumed = false;
   int authorization_clears = 0;
@@ -219,6 +225,7 @@ struct FakeCritic final : CriticAdapter {
   std::optional<Detection> evaluate_for_enforcement(const Observations &) override { return detection; }
   void clear_authorization() override { ++authorization_clears; }
   Json evaluate_exit(const Observations &observations, const Json &gate) override {
+    ++exit_calls;
     return {{"kind", "recovery_exit"}, {"query_id", gate["query_id"]},
             {"recovery_id", gate["recovery_id"]}, {"deployment_validated", true},
             {"deployment_id", detection ? Json(detection->deployment_id) : Json("")},
@@ -227,6 +234,8 @@ struct FakeCritic final : CriticAdapter {
   }
 };
 struct FakeController final : ControllerAdapter {
+  Json report=nullptr;
+  Json telemetry() const override { return report; }
   std::string outcome = "running";
   bool hold_ack = true, begin_ack = true, resume_ack = true, prepare_ack = true;
   int prepares = 0, begins = 0, holds = 0;
@@ -1060,6 +1069,7 @@ void authorization_tests() {
   }
 }
 struct RoutingCritic final : CriticAdapter {
+  int decision_calls=0;
   double cooldown = 0;
   int starts = 0, completions = 0;
   double recovery_cooldown_s() const override { return cooldown; }
@@ -1074,6 +1084,7 @@ struct RoutingCritic final : CriticAdapter {
   void clear_deployment_authorization(const std::string &id) override { authorized.erase(id); }
   std::optional<Detection> evaluate(const Observations &) override { return std::nullopt; }
   std::optional<Detection> evaluate_for_deployment(const Observations &, const std::string &id) override {
+    ++decision_calls;
     if (!authorized.contains(id) || !decisions.contains(id)) return std::nullopt;
     return decisions.at(id);
   }
@@ -1136,7 +1147,10 @@ void profile_routing_tests() {
   check(controllers.size() == 2 && controllers[0]->prepares == 1 && controllers[1]->prepares == 1, "all online executors are preloaded before dispatch");
   check(controllers[0]->begins == 0 && controllers[1]->begins == 1, "shadow and simultaneous matches cannot start competing controllers");
   check(critic.authorized.size() == 2, "critic retains independent deployment authorizations");
+  const auto calls_before_recovery=critic.decision_calls;
   runtime.step({}, .1);
+  check(critic.decision_calls==calls_before_recovery && runtime.decisions_suspended(),
+    "all proposition decisions stop while recovery owns commands");
   check(controllers[0]->begins == 0, "another recovery cannot acquire authority during an episode");
   controllers[1]->outcome = "succeeded";
   check(runtime.step({}, .2).at("kind") == "recovery_completed", "matching recovery completes its own exit gate");
@@ -1466,7 +1480,7 @@ void profile_configuration_tests() {
     {"grasp",{{"id","grasp"},{"boundary","Grasp was not established"},{"execution_mode","online"},
       {"recovery_action","retreat_checkpoint"}}},
     {"retention",{{"id","retention"},{"boundary","Object was dropped"},{"execution_mode","shadow"},
-      {"recovery_action","pause_reobserve"}}}}}};
+      {"recovery_action","retreat_checkpoint"}}}}}};
   f.apply("set_profile_configuration",desired);
   auto state=f.store.snapshot();
   check(state.at("propositions").size()==2 && state.at("proposition_modes").at("grasp")=="online",
@@ -1474,7 +1488,13 @@ void profile_configuration_tests() {
   check(state.at("propositions").at("grasp").at("recovery_action")=="retreat_checkpoint" &&
     state.at("propositions").at("grasp").at("recovery").is_null(),"selected recovery never fabricates approval");
   check(!state.at("recovery_preparation").at("grasp").at("blockers").empty(),
-    "new propositions report evidence required before physical validation");
+    "new propositions prepare controllers without needing failure evidence");
+  check(state.at("recovery_preparation").at("grasp").at("controller_preparation_id")==
+    state.at("recovery_preparation").at("retention").at("controller_preparation_id") &&
+    state.at("failures").empty() && state.at("candidates").empty(),
+    "same action and embodiment share a controller before either failure has occurred");
+  check(Store(f.store.root).snapshot().at("recovery_preparation")==state.at("recovery_preparation"),
+    "controller preparation reconciles at startup without a new profile edit");
   const auto original=state.at("propositions").at("grasp");
   f.apply("set_profile_configuration",desired);
   check(f.store.snapshot().at("propositions").at("grasp")==original,"same configuration preserves runtime state");
@@ -1482,21 +1502,21 @@ void profile_configuration_tests() {
   f.apply("accept_failure",{{"candidate_id",c.at("id")},{"proposition_id","grasp"},
     {"description","Grasp was not established"},{"guidance","Retreat and realign"}});
   state=f.store.snapshot();
-  check(state.at("jobs").size()==1 && state.at("jobs").begin().value().at("recovery_action")=="retreat_checkpoint",
-    "accepted evidence automatically prepares the selected action by stable ID");
+  check(state.at("jobs").empty() && state.at("controller_preparations").size()==1,
+    "two triggers share one embodiment/action preparation independently of accepted evidence");
   check(state.at("recovery_preparation").at("grasp").at("status")=="workcell_integration_required",
     "missing physical topology is explicit and never fabricated");
   desired["configuration_revision"]=9;
   desired["propositions"]["grasp"]["execution_mode"]="shadow";
   f.apply("set_profile_configuration",desired);
   state=f.store.snapshot();
-  check(state.at("jobs").size()==1 && state.at("propositions").at("grasp").at("snapshots").size()==1,
+  check(state.at("controller_preparations").size()==1 && state.at("propositions").at("grasp").at("snapshots").size()==1,
     "mode changes retain evidence and do not duplicate preparation");
   desired["configuration_revision"]=10;
   desired["propositions"]["grasp"]["recovery_action"]="halt_until_operator";
   f.apply("set_profile_configuration",desired);
   state=f.store.snapshot();
-  check(state.at("jobs").size()==2 && state.at("propositions").at("grasp").at("snapshots").size()==1,
+  check(state.at("controller_preparations").size()==2 && state.at("propositions").at("grasp").at("snapshots").size()==1,
     "action edits supersede preparation without losing detection evidence");
   desired["configuration_revision"]=11;
   desired["propositions"].erase("retention");
@@ -1544,6 +1564,45 @@ void profile_configuration_tests() {
     "changing recovery action revokes the previous route and attachment");
   rejects([&]{managed.apply("deploy",{{"bundle_id",installed.at("bundle_id")}});},"only current approved");
 }
+void inference_suspension_tests() {
+  Fixture f;
+  Json execution={{"schema_version",1},{"controller_manager",Json::object()},
+    {"nominal_controller",Json::object()},{"recovery_controller",Json::object()},
+    {"fallback_controller",Json::object()},{"recovery_adapters",Json::object()},
+    {"recovery_environment",{{"provider_id","cell"},{"predicate_ids",{"physical_ready"}}}}};
+  Json gate={{"kind","workcell_ready"},{"proposition_id","target_moved"},
+    {"query_id","physical-ready"},{"predicate_id","physical_ready"},{"recovery_id","retreat"},
+    {"threshold",.5},{"max_age_ms",100},{"persistence_ms",0}};
+  const auto bundle=f.bundle(true,"target_moved",.7,{{"exit_gate",gate},{"execution_binding",execution},
+    {"execution_binding_hash",digest(execution)}});
+  f.apply("approve_bundle",{{"bundle_id",bundle.at("id")},{"content_hash",bundle.at("content_hash")}});
+  const auto deployment=f.apply("deploy",{{"bundle_id",bundle.at("id")}});
+  FakeCritic critic;FakeController controller;
+  critic.detection->deployment_validated=true;critic.detection->deployment_id=deployment.at("id");
+  critic.detection->proposition_id="target_moved";
+  Runtime runtime(f.store,critic,controller);runtime.activate();
+  Observations observations;observations.receipt_ros_ns=1000000000;
+  check(runtime.step(observations,0).at("kind")=="recovery_started" && critic.pauses==1 && runtime.decisions_suspended(),
+    "failure inference is quiesced before control takeover");
+  controller.outcome="succeeded";controller.handback=ControllerAdapter::Handback::pending;
+  observations.receipt_ros_ns+=1000000;
+  controller.report={{"workcell_state",{{"binding_hash",digest(f.binding)},
+    {"execution_binding_hash",digest(execution)},{"provider_id","cell"},{"epoch",0},
+    {"t_ns",observations.receipt_ros_ns},{"scene_revision","scene"},{"quiescent",true},
+    {"predicates",{{"physical_ready",{{"observable",true},{"satisfied",true}}}}}}}};
+  check(runtime.step(observations,.1).is_null() && runtime.decisions_suspended() && critic.completions==0 &&
+    critic.exit_calls==0 && controller.resumes==0,"completed motion does not resume failure inference while handback is pending");
+  controller.handback=ControllerAdapter::Handback::ready;
+  check(runtime.step(observations,.2).at("kind")=="recovery_completed" && !runtime.decisions_suspended() &&
+    critic.completions==1 && critic.exit_calls==0 && controller.resumes==1,
+    "measured completion and verified nominal transfer resume inference without evaluating the failure model for exit");
+  Fixture refused;const auto d=refused.deploy(true);
+  FakeCritic busy;FakeController untouched;busy.pause_ack=false;
+  busy.detection->deployment_validated=true;busy.detection->deployment_id=d.at("id");busy.detection->proposition_id="target_moved";
+  Runtime blocked(refused.store,busy,untouched);blocked.activate();
+  check(blocked.step({},0).at("kind")=="blocked" && untouched.begins==0 && busy.completions==0,
+    "an inference that cannot drain prevents recovery motor takeover");
+}
 int main() {
   try {
     event_tests();
@@ -1563,6 +1622,7 @@ int main() {
     capture_context_tests();
     workflow_tests();
     profile_configuration_tests();
+    inference_suspension_tests();
     recipe_workflow_tests();
     handover_tests();
     authorization_tests();

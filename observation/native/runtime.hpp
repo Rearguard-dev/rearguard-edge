@@ -46,9 +46,9 @@ struct Observations {
 };
 // A stopped stream cannot produce valid live inference. Continue checking at
 // the configured cadence, but avoid ONNX work once every input is stale.
-inline bool has_recent_input(const Observations &observations,Ns max_age) {
+inline bool has_recent_input(const Observations &observations,Ns max_age,Ns after=-1) {
   for (auto it=observations.messages.rbegin();it!=observations.messages.rend();++it)
-    if (it->receipt_ros_ns<=observations.receipt_ros_ns &&
+    if (it->receipt_ros_ns>after && it->receipt_ros_ns<=observations.receipt_ros_ns &&
         observations.receipt_ros_ns-it->receipt_ros_ns<=max_age) return true;
   return false;
 }
@@ -69,6 +69,7 @@ struct CriticAdapter {
   virtual Json evaluate_exit(const Observations &, const Json &) { return nullptr; }
   virtual void clear_authorization() {}
   virtual double recovery_cooldown_s() const { return 0; }
+  virtual bool suspend_decisions(const Observations &) { return true; }
   virtual void recovery_started(const Observations &) {}
   virtual void recovery_completed(const Observations &) {}
 };
@@ -127,6 +128,7 @@ class Runtime {
   int retries_ = 0;
   bool last_match_ = false;
   bool authority_requested_ = false;
+  bool decisions_suspended_ = false;
   std::string proposition_id_;
   harness::tiny::ExitGate exit_gate_;
   bool controller_completed_ = false;
@@ -143,6 +145,7 @@ public:
       : store_(store), critic_(critic), controller_(controller), pinned_deployment_(std::move(deployment)) {}
   Json activate();
   Json snapshot() const;
+  bool decisions_suspended() const { return decisions_suspended_; }
   Json fallback(const std::string &reason);
   Json deactivate();
   Json step(const Observations &observations, double monotonic_s,
@@ -173,6 +176,7 @@ public:
   Json deactivate();
   Json fallback(const std::string &);
   Json snapshot() const;
+  bool decisions_suspended() const;
   Json step(const Observations &, double, bool fresh = true);
 };
 } // namespace harness::observation

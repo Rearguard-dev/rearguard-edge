@@ -740,7 +740,7 @@ class Observer {
       evidence_.state["critic"] = {{"status", "context_mismatch"}, {"scores", Json::object()}};
       return;
     }
-    if (fresh || physical_critic_)
+    if ((!runtime_ || !runtime_->decisions_suspended()) && (fresh || physical_critic_))
       if (const auto detection = inference_->evaluate(observations)) {
         try { event("candidate_marked", {{"window", candidate(detection->json())}}); }
         catch (const std::exception &error) {
@@ -761,6 +761,10 @@ class Observer {
         lease_installation_,evidence_.state.at("runtime"),fresh,*evidence_.now,id_)));
     }
     evidence_.state["critic"] = inference_->telemetry();
+    if (runtime_ && runtime_->decisions_suspended()) {
+      evidence_.state["critic"]["status"]="suspended_recovery";
+      evidence_.state["critic"]["scores"]=Json::object();
+    }
     if(physical_critic_ && (physical_status_written_<0 || monotonic_ns()-physical_status_written_>=1000000000LL)) {
       auto status=evidence_.state["critic"];status["observed_wall_ns"]=wall_ns();
       const auto state=status.value("status","");status["running"]=state=="valid" || state=="insufficient_evidence";

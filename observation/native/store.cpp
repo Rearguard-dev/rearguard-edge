@@ -4,6 +4,10 @@
 #include "recovery_library.hpp"
 #include "execution_binding.hpp"
 #include "profile_configuration.hpp"
+#include "history_recovery.hpp"
+#ifdef HARNESS_WITH_RECOVERY_ROS
+#include "ros_library_recovery.hpp"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
@@ -110,67 +114,78 @@ void refresh_critic_readiness(Json &state) {
   state["critic_runtime_status"] =
       ready ? "ready_for_compilation" : "awaiting_profile_setup";
 }
-void prepare_configured_recoveries(Json &s,const Store &store) {
+void prepare_configured_recoveries(Json &s) {
   if (!s.contains("profile_configuration")) return;
   Json preparation=Json::object();
+  if (!s.contains("controller_preparations")) s["controller_preparations"]=Json::object();
   const auto routes=installed_recovery_routes(s);
+  for (auto &controller : s["controller_preparations"]) controller["desired"]=false;
+  // Migrate requests made by the previous, incorrectly incident-bound path.
+  // Keep the historical request; controller configuration no longer consumes it.
+  for (auto &job : s["jobs"])
+    if (job.value("requested_by","")=="saved_profile_configuration" &&
+        job.value("status","")=="awaiting_recipe_validation") job["status"]="superseded";
   for (const auto &[id,proposition] : s.at("propositions").items()) {
     const auto action=proposition.value("recovery_action",std::string{});
     Json report={{"recovery_action",action},{"configured_mode",s.at("proposition_modes").at(id)},
       {"status","blocked"},{"blockers",Json::array()}};
-    if (routes.contains(id)) {
-      report["status"]="installed";report["deployment_id"]=routes.at(id);
-    } else if (action.empty()) report["blockers"].push_back("Select a recovery action for this proposition");
+    if (action.empty()) report["blockers"].push_back("Select a recovery action for this proposition");
     else {
+      // One embodiment/action controller can serve many independent trigger
+      // routes. No failure, candidate, detector score or MCAP is a build input.
+      Json definition={{"schema_version",1},{"kind","embodiment_recovery_request"},
+        {"robot",s.at("binding").at("robot")},{"joint_order",s.at("binding").at("joint_order")},
+        {"binding_hash",s.at("binding_hash")},{"recovery_action",action},
+        {"parameters",proposition.at("configuration").value("action_parameters",Json::object())}};
+#ifdef HARNESS_WITH_RECOVERY_ROS
+      static const Json implementations=installed_recovery_implementations("/proc/self/exe");
+      definition["implementations"]=implementations;
+#endif
+      require(definition.at("parameters").is_object(),"recovery action parameters must be an object");
+      const auto controller_id="controller-"+digest(definition);
+      Json controller=s["controller_preparations"].value(controller_id,Json::object());
+      controller.update({{"id",controller_id},{"definition",definition},{"desired",true},
+        {"status","workcell_integration_required"},{"blockers",Json::array()}});
+      Json contract=Json::object();
+      bool shared_installed=false;
+      for (const auto &[route,installed] : routes.items()) {
+        const auto other=s.at("propositions").value(route,Json::object());
+        if (other.value("recovery_action",std::string{})!=action ||
+            other.value("configuration",Json::object()).value("action_parameters",Json::object())!=definition.at("parameters")) continue;
+        const auto &deployment=s.at("deployments").at(installed.get<std::string>());
+        contract=s.at("bundles").at(deployment.at("bundle_id").get<std::string>()).at("content").at("contract");
+        shared_installed=true;break;
+      }
       try {
-        const auto &examples=proposition.at("snapshots");
-        require(!examples.empty(),"Accepted evidence for this proposition is required before recovery validation");
-        const auto &failure=s.at("failures").at(examples.back().at("failure_id").get<std::string>());
-        const auto &candidate=s.at("candidates").at(failure.at("candidate_id").get<std::string>());
-        const auto selection_hash=digest(recovery_selection(proposition.at("configuration")));
-        Json selected=nullptr;
-        for (const auto &job : s.at("jobs"))
-          if (job.value("kind","")=="recovery_recipe_request" && job.value("status","")!="superseded" &&
-              job.value("selection_hash","")==selection_hash && job.at("failure_id")==failure.at("id") &&
-              job.at("guidance_revision")==failure.at("guidance_revision") &&
-              (selected.is_null() || job.contains("execution_binding"))) selected=job;
-        if (selected.is_null()) {
-          store.verify_artifact(candidate.at("evidence"),"evidence_mcap");
-          Json job={{"kind","recovery_recipe_request"},{"failure_id",failure.at("id")},
-            {"proposition_id",id},{"guidance_revision",failure.at("guidance_revision")},
-            {"guidance",failure.at("guidance")},{"description",failure.at("description")},
-            {"evidence",candidate.at("evidence")},{"window",candidate.at("window")},
-            {"binding",s.at("binding")},{"binding_hash",s.at("binding_hash")},
-            {"status","awaiting_recipe_validation"},{"requested_by","saved_profile_configuration"},
-            {"selection_configuration_revision",s.at("profile_configuration").at("configuration_revision")},
-            {"recovery_action",action},{"selection_hash",selection_hash}};
-          job["id"]="job-"+digest(job).substr(0,24);
-          job["input_hash"]=digest(job);
-          s["jobs"][job.at("id").get<std::string>()]=job;selected=std::move(job);
-        }
-        report["job_id"]=selected.at("id");
-        Json contract=Json::object();
-        if (selected.contains("execution_binding")) {
-          contract["execution_binding"]=selected.at("execution_binding");
-          contract["execution_binding_hash"]=selected.at("execution_binding_hash");
-        }
         const auto execution=resolve_execution_binding(s.at("binding"),contract);
-        bool integrated=true;
         for (const auto *key : {"controller_manager","nominal_controller","recovery_controller",
                                "fallback_controller","recovery_adapters","recovery_environment"})
-          if (!execution.contains(key)) {
-            integrated=false;report["blockers"].push_back(std::string("Workcell integration is missing ")+key);
+          if (!execution.contains(key))
+            controller["blockers"].push_back(std::string("Workcell integration is missing ")+key);
+        if (controller.at("blockers").empty()) {
+          controller["status"]="awaiting_controller_validation";
+          controller["blockers"].push_back("Validate the embodiment controller against calibrated limits and the current workcell");
+          controller["execution_binding"]=contract.value("execution_binding",execution);
+#ifdef HARNESS_WITH_RECOVERY_ROS
+          if (action=="retreat_checkpoint") {
+            require(definition.at("parameters").empty(),"Automatic retreat preset does not accept unvalidated parameter overrides");
+            auto recipe_contract=contract;
+            recipe_contract["controller_id"]=execution.at("recovery_controller").at("id");
+            controller["recipe"]=automatic_history_retreat_recipe(s.at("binding"),recipe_contract,implementations);
+            controller["recipe_hash"]=digest(controller.at("recipe"));
           }
-        report["status"]=integrated?"awaiting_validation":"workcell_integration_required";
-        if (integrated) report["blockers"].push_back("The selected recipe requires validation, exact-content approval and deployment");
-        if (integrated) for (const auto &bundle : s.at("bundles"))
-          if (bundle.at("job_id")==selected.at("id") && bundle.value("status","")!="superseded") {
-            report["bundle_id"]=bundle.at("id");
-            if (bundle.at("status")=="pending_approval") report["status"]="awaiting_approval";
-            else if (bundle.at("status")=="approved") report["status"]="awaiting_deployment";
-            else if (bundle.at("status")=="rejected") report["status"]="rejected";
-          }
-      } catch (const std::exception &error) { report["blockers"].push_back(error.what()); }
+#endif
+        }
+      } catch (const std::exception &error) { controller["blockers"].push_back(error.what()); }
+      if (shared_installed) { controller["status"]="installed";controller["blockers"]=Json::array(); }
+      s["controller_preparations"][controller_id]=controller;
+      report["controller_preparation_id"]=controller_id;
+      report["status"]=controller.at("status");report["blockers"]=controller.at("blockers");
+      if (routes.contains(id)) report["deployment_id"]=routes.at(id);
+      else if (shared_installed) {
+        report["status"]="controller_installed_route_pending";
+        report["blockers"].push_back("The shared controller is installed; this proposition requires its validated decision-model route");
+      }
     }
     preparation[id]=std::move(report);
   }
@@ -454,6 +469,7 @@ Store::Store(fs::path directory) : root(fs::absolute(std::move(directory))) {
           "body TEXT NOT NULL)");
   auto state = observation::snapshot(db);
   const auto before_compile = state;
+  prepare_configured_recoveries(state);
   const auto compilation = state.value("critic_compilation", Json(nullptr));
   const bool compiler_changed = compilation.is_object() &&
       compilation.value("compiler", "") != "edge_profile_compiler_v2";
@@ -762,7 +778,7 @@ Json Store::apply_internal(const Json &request, bool queue_sync_receipt) const {
     if (op=="set_profile_configuration" || op=="accept_failure" || op=="request_recipe" ||
         op=="request_demonstration" || op=="submit_bundle" || op=="approve_bundle" ||
         op=="reject_bundle" || op=="deploy" || op=="deactivate" || op=="set_guidance")
-      prepare_configured_recoveries(state,*this);
+      prepare_configured_recoveries(state);
     const auto next_revision = state.at("revision").get<Ns>() + 1;
     // Compilation is part of the same transaction as the profile mutation.
     // A crash can expose the old profile+model or the new profile+model, never

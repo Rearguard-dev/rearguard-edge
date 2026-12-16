@@ -1,5 +1,7 @@
 #include "runtime.hpp"
+#include "execution_binding.hpp"
 #include <cmath>
+#include <algorithm>
 namespace harness::observation {
 Json installed_recovery_routes(const Json &snapshot) {
   if (snapshot.contains("installed_deployments")) return snapshot.at("installed_deployments");
@@ -95,6 +97,13 @@ Json Runtime::activate() {
           gate.at("max_age_ms").get<double>() > 0 && gate.at("max_age_ms").get<double>() <= 10000 &&
           gate.at("persistence_ms").get<double>() >= 0 && gate.at("persistence_ms").get<double>() <= 60000 &&
           std::isfinite(gate.at("threshold").get<double>()), "invalid recovery exit gate");
+  if (gate.value("kind","")=="workcell_ready") {
+    const auto execution=resolve_execution_binding(s.at("binding"),contract_);
+    const auto &predicates=execution.at("recovery_environment").at("predicate_ids");
+    const auto predicate=required_text(gate.at("predicate_id"),"workcell completion predicate");
+    require(std::find(predicates.begin(),predicates.end(),Json(predicate))!=predicates.end(),
+      "completion predicate is not bound to the measured workcell");
+  }
   exit_gate_.reset();
   controller_completed_ = false;
   deployment_id_ = d["id"];
@@ -110,6 +119,7 @@ Json Runtime::activate() {
 }
 Json Runtime::snapshot() const {
   return {{"status", status},
+          {"decision_inference_suspended",decisions_suspended_},
           {"profile_revision", store_.snapshot_shared()->at("revision")},
           {"deployment_id", deployment_id_},
           {"proposition_id", proposition_id_},
@@ -237,7 +247,28 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
         return fallback("invalid controller response");
       if (outcome == "succeeded") controller_completed_ = true;
       const auto &gate = contract_.at("exit_gate");
-      const auto judgment = critic_.evaluate_exit(observations, gate);
+      Json judgment=nullptr;
+      if (gate.value("kind","")=="workcell_ready") {
+        // Completion comes from the independently measured workcell. The
+        // failure decision model remains suspended throughout handback.
+        const auto report=controller_.telemetry();
+        const auto state=report.is_object()?report.value("workcell_state",Json(nullptr)):Json(nullptr);
+        const auto profile=store_.snapshot_shared();
+        const auto execution=resolve_execution_binding(profile->at("binding"),contract_);
+        const auto &environment=execution.at("recovery_environment");
+        const auto predicate=gate.at("predicate_id").get<std::string>();
+        if (state.is_object() && state.value("binding_hash",std::string{})==profile->at("binding_hash").get<std::string>() &&
+            state.value("execution_binding_hash",std::string{})==contract_.value("execution_binding_hash",std::string{}) &&
+            state.at("provider_id")==environment.at("provider_id") &&
+            !state.value("scene_revision",std::string{}).empty()) {
+          const auto &fact=state.at("predicates").at(predicate);
+          judgment={{"kind","recovery_exit"},{"query_id",gate.at("query_id")},
+            {"recovery_id",gate.at("recovery_id")},{"deployment_id",deployment_id_},
+            {"deployment_validated",true},{"observable",fact.at("observable")},
+            {"t_ns",state.at("t_ns")},{"epoch",state.at("epoch")},
+            {"score",fact.at("satisfied")==true && state.value("quiescent",false)?1.0:0.0}};
+        }
+      } else judgment=critic_.evaluate_exit(observations,gate);
       const bool eligible = judgment.is_object() &&
           judgment.value("kind", "") == "recovery_exit" &&
           judgment.value("query_id", "") == gate.at("query_id").get<std::string>() &&
@@ -268,6 +299,7 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
         status = "nominal";
         next_recovery_s_ = now + critic_.recovery_cooldown_s();
         critic_.recovery_completed(observations);
+        decisions_suspended_=false;
         auto result = event("recovery_completed");
         record_enforcement("completed", result, true);
         return result;
@@ -307,6 +339,9 @@ Json Runtime::step(const Observations &observations, double now, bool fresh) {
     if (rising && now >= next_recovery_s_) {
       if (!controller_.can_begin())
         return fallback("recovery entry not ready or incident not rearmed");
+      decisions_suspended_=true;
+      if (!critic_.suspend_decisions(observations))
+        return fallback("failure inference did not quiesce before recovery takeover");
       recovery_episode_id_ = "episode-" + unique_id();
       authority_requested_ = true;
       if (!controller_.begin())
@@ -347,6 +382,7 @@ public:
   void clear_authorization() override { source_.clear_deployment_authorization(deployment_); }
   double recovery_cooldown_s() const override { return source_.recovery_cooldown_s(); }
   void recovery_started(const Observations &v) override { source_.recovery_started(v); }
+  bool suspend_decisions(const Observations &v) override { return source_.suspend_decisions(v); }
   void recovery_completed(const Observations &v) override { source_.recovery_completed(v); }
   std::optional<Detection> current(const Observations &v) { return source_.evaluate_for_deployment(v, deployment_); }
   std::optional<Detection> evaluate(const Observations &v) override { return evaluate_for_enforcement(v); }
@@ -447,6 +483,7 @@ Json ProfileRuntime::snapshot() const {
     routes[id]["entry_probability_min_exclusive"] = 0.90;
   }
   Json result = {{"status", status}, {"profile_revision", store_.snapshot_shared()->at("revision")},
+    {"decision_inference_suspended",decisions_suspended()},
     {"routes", routes}, {"route_errors", errors_}, {"active_proposition_id", active_.empty() ? Json(nullptr) : Json(active_)},
     {"authority_retained", false}, {"routing", "highest_probability_then_proposition_id"}};
   if (!active_.empty() && routes_.contains(active_)) {
@@ -455,6 +492,12 @@ Json ProfileRuntime::snapshot() const {
       result[key] = active.at(key);
   }
   return result;
+}
+bool ProfileRuntime::decisions_suspended() const {
+  for (const auto &[id,route] : routes_) { (void)id;
+    if (route->runtime.decisions_suspended()) return true;
+  }
+  return false;
 }
 Json ProfileRuntime::fallback(const std::string &reason) {
   if (!active_.empty()) {
@@ -497,11 +540,7 @@ Json ProfileRuntime::step_impl(const Observations &observations, double now, boo
   }
   if (!active_.empty()) {
     auto &active = *routes_.at(active_);
-    // Other matches remain pending only while their current evidence is valid.
-    for (auto &[id, route] : routes_) {
-      if (id == active_) continue;
-      route->judge(observations, id, fresh);
-    }
+    // No failure judgments for any proposition while recovery owns commands.
     const auto result = active.runtime.step(observations, now, fresh);
     status = active.runtime.status;
     if (status == "nominal") {

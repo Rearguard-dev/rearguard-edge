@@ -276,6 +276,8 @@ class LearnedAdapter final : public observation::CriticAdapter {
   Json binding_, latest_ = nullptr;
   Ns submitted_ = -1, epoch_ = -1;
   Ns processed_ = -1, processed_epoch_ = -1;
+  Ns resume_after_ = -1;
+  bool paused_=false;
   Worker worker_; // Destroy/join before canonical_ and critic_.
 public:
   LearnedAdapter(const fs::path &bundle, const Json &binding)
@@ -295,16 +297,26 @@ public:
     return false; // Shadow bundle is never implicit recovery authorization.
   }
   Json telemetry() const override { return latest_; }
+  bool suspend_decisions(const observation::Observations &) override {
+    paused_=true;const bool idle=worker_.pause();
+    latest_={{"status","suspended_recovery"},{"scores",Json::object()}};return idle;
+  }
+  void recovery_completed(const observation::Observations &v) override {
+    processed_epoch_=-1;submitted_=-1;resume_after_=v.receipt_ros_ns;
+    worker_.resume();paused_=false;latest_={{"status","warming_up"},{"scores",Json::object()}};
+  }
   std::optional<observation::Detection> evaluate(const observation::Observations &observations) override {
+    if (paused_) return std::nullopt;
     const auto now = observations.receipt_ros_ns;
     const auto period = static_cast<Ns>(std::llround(1e9 / critic_.spec().sample_hz));
     if (epoch_ != observations.epoch || now < submitted_) {
-      worker_.reset(); submitted_ = -1; epoch_ = observations.epoch;
+      worker_.reset(); submitted_ = -1; epoch_ = observations.epoch;resume_after_=-1;
     }
-    if (submitted_ < 0 || now - submitted_ >= period) {
+    if (observation::has_recent_input(observations,static_cast<Ns>(critic_.spec().max_age_s*1e9),resume_after_) &&
+        (submitted_ < 0 || now - submitted_ >= period)) {
       std::map<std::string, observation::ObservationMessage> packets;
       for (const auto &packet : observations.messages)
-        if (canonical_.uses(packet.topic) && packet.receipt_ros_ns <= now)
+        if (canonical_.uses(packet.topic) && packet.receipt_ros_ns <= now && packet.receipt_ros_ns>resume_after_)
           packets[packet.topic] = packet;
       const auto epoch = observations.epoch;
       const auto queued = observation::monotonic_ns();
@@ -337,6 +349,7 @@ public:
     return std::nullopt;
   }
   Json evaluate_exit(const observation::Observations &observations, const Json &gate) override {
+    if (paused_) return nullptr;
     evaluate(observations);
     const auto id = gate.at("query_id").get<std::string>();
     if (latest_.value("status", "") != "valid" || !latest_.at("scores").contains(id)) return nullptr;

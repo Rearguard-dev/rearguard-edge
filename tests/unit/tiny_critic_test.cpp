@@ -7,6 +7,7 @@
 #include <future>
 #include <iostream>
 #include <thread>
+#include <atomic>
 
 using namespace harness::tiny;
 using harness::observation::require;
@@ -95,6 +96,25 @@ int main() {
     result = worker.latest(100,1,10);
     require(result.at("status") == "stale" && result.at("scores").empty(), "old scores cannot be consumed");
     require(worker.latest(3,2,10).at("status") == "stale", "epoch mismatch invalidates scores");
+    Worker paused;
+    std::promise<void> entered,finish,resumed;
+    auto can_finish=finish.get_future().share();
+    std::atomic<int> executions{0};
+    paused.submit([&] { ++executions;entered.set_value();can_finish.wait();
+      return Json{{"status","valid"},{"epoch",0},{"t_ns",10},{"scores",{{"old",1}}}}; });
+    entered.get_future().wait();
+    require(!paused.pause(std::chrono::milliseconds(1)),"busy inference denies recovery takeover until drained");
+    paused.submit([&] { ++executions;return Json::object(); });
+    finish.set_value();
+    require(paused.pause(std::chrono::milliseconds(1000)),"already executing inference finishes before takeover");
+    require(paused.latest(10,0,100).at("status")=="suspended_recovery" &&
+      paused.latest(10,0,100).at("scores").empty(),"suspension discards even a late pre-takeover result");
+    paused.submit([&] { ++executions;return Json::object(); });
+    require(executions==1,"no queued or submitted inference executes during recovery");
+    paused.resume();
+    paused.submit([&] { ++executions;resumed.set_value();return Json{{"status","valid"},{"epoch",0},{"t_ns",20}}; });
+    require(resumed.get_future().wait_for(std::chrono::seconds(1))==std::future_status::ready && executions==2,
+      "fresh work can execute only after explicit handback resume");
     std::cout << "tiny critic preprocessing, bounds, queue and freshness tests passed\n";
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

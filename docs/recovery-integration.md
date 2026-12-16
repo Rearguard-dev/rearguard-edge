@@ -246,9 +246,10 @@ the existing approved recovery bundle must include a `critic_model` JSON artifac
   "proposition_id": "manipulation.grasp_not_established",
   "proposition_hash": "<digest of the exact model proposition object>",
   "exit_gate": {
-    "kind": "proposition_clear",
+    "kind": "workcell_ready",
+    "predicate_id": "physical_ready",
     "proposition_id": "manipulation.grasp_not_established",
-    "query_id": "<approved clear query>",
+    "query_id": "<approved physical-readiness query>",
     "recovery_id": "<approved recovery>",
     "threshold": 0.9,
     "max_age_ms": 250,
@@ -264,6 +265,17 @@ validated `confidence_min`. Runtime injects installed deployment/approval identi
 only after verifying the bundle; profile selection cannot inject that authority.
 The adapter rechecks model files, manifest, binding, profile and proposition.
 Failed activation or deactivation clears this authorization.
+
+Failure decision inference is quiesced before takeover and remains suspended
+until the controller verifies transfer back to nominal control. The worker
+discards queued work and all old results; an inference still executing must
+drain before any recovery command can start. Workcell completion and stable
+physical readiness replace the former `proposition_clear` gate. Existing
+physical approvals using that old gate require revalidation with an independent
+measured completion predicate; they are not silently reinterpreted. After
+handback, temporal model state resets and accepts only new observations.
+Retained fallback holds keep inference suspended. Recording and watchdogs
+continue throughout the episode.
 
 Background model delivery is deferred while an approved recovery is installed,
 enforcement is armed, or recovery/fallback authority is retained. The supervisor

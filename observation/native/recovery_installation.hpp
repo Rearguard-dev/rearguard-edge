@@ -32,6 +32,8 @@ inline Json recovery_installation(const Json &s) {
       require(link.at("bundle_id") == b.at("id") && link.at("content_hash") == b.at("content_hash"),
         "approved recovery attachment differs for " + id);
       const auto &contract = b.at("content").at("contract");
+      require(contract.value("exit_gate",Json::object()).value("kind",std::string{})!="proposition_clear",
+        "recovery completion must use measured workcell readiness, independently of suspended failure inference");
       (void)resolve_execution_binding(s.at("binding"),contract);
       require(contract.contains("execution_binding"), "automatic installation requires an execution overlay");
       if (selected.is_null()) selected = contract;
