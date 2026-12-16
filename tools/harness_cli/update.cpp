@@ -38,8 +38,9 @@ int run_update(const std::string &version, bool check_only) {
     ::close(fd);
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove(path, error); } } cleanup{path.data()};
     fs::copy_file(installer, cleanup.path, fs::copy_options::overwrite_existing);
-    std::cout << (check_only ? "Checking" : "Updating") << " Rearguard " << REARGUARD_VERSION
-              << " at " << prefix << " using the original release installer\n" << std::flush;
+    terminal::field("Installed version", REARGUARD_VERSION);
+    terminal::field("Installation", prefix.string());
+    std::cout << '\n' << std::flush;
     const auto tag = version == "latest" || version.starts_with('v') ? version : "v" + version;
     const auto child = ::fork();
     if (child < 0) throw std::runtime_error("could not start release installer");

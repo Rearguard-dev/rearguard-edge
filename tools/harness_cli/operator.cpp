@@ -33,12 +33,13 @@ std::string text(const Json &object, const std::string &key, const std::string &
   if (!object.is_object() || !object.contains(key) || object.at(key).is_null()) return fallback;
   return object.at(key).is_string() ? object.at(key).get<std::string>() : object.at(key).dump();
 }
-Json object(const Json &value, const std::string &key) {
+const Json &object(const Json &value, const std::string &key) {
+  static const Json empty = Json::object();
   if (value.is_object() && value.contains(key) && value.at(key).is_object()) return value.at(key);
-  return Json::object();
+  return empty;
 }
-std::map<std::string, Json> entries(const Json &value, const std::string &key) {
-  return object(value, key).get<std::map<std::string, Json>>();
+auto entries(const Json &value, const std::string &key) {
+  return object(value, key).items();
 }
 std::string label(std::string value) {
   static const std::map<std::string, std::string> labels{
@@ -151,7 +152,7 @@ struct Context {
 bool automatic(const std::string &source) {
   return source == "trained_critic" || source == "experimental_critic";
 }
-Json incidents(const Context &context) {
+Json incidents(const Context &context, bool include_journal) {
   // Windows are immutable incident identities, shared by reports and candidates.
   std::map<std::string, Json> rows;
   const auto profile_id = text(context.profile, "profile_id", "");
@@ -175,16 +176,34 @@ Json incidents(const Context &context) {
     }
     rows[key] = std::move(row);
   };
-  // Include windows still collecting, before they enter the durable profile.
-  std::ifstream journal(state_root() / "events.jsonl");
-  std::string line;
-  while (std::getline(journal, line)) {
-    auto event = Json::parse(line, nullptr, false);
-    if (event.is_discarded() || text(event, "component", "") != "observer" ||
-        text(event, "action", "") != "candidate_marked") continue;
-    const auto window = object(object(event, "detail"), "window");
-    if (text(object(window, "capture_context"), "profile_id", "") != profile_id) continue;
-    add(window, window, text(window, "id", ""), false);
+  // History may recover older marked windows from the append-only audit log.
+  // A profile summary must never scan this unbounded file.
+  if (include_journal) {
+    std::ifstream journal(state_root() / "events.jsonl");
+    std::string line;
+    while (std::getline(journal, line)) {
+      if (line.find("\"candidate_marked\"") == std::string::npos) continue;
+      auto event = Json::parse(line, nullptr, false);
+      if (event.is_discarded() || text(event, "component", "") != "observer" ||
+          text(event, "action", "") != "candidate_marked") continue;
+      const auto &window = object(object(event, "detail"), "window");
+      if (text(object(window, "capture_context"), "profile_id", "") != profile_id) continue;
+      add(window, window, text(window, "id", ""), false);
+    }
+  }
+  // Pending windows are already persisted in the observer's local state. Read
+  // that snapshot instead of replaying every historical device event.
+  const auto session = text(context.status, "session", "");
+  if (!session.empty()) {
+    const auto state = optional_json(fs::path(session) / "state.json");
+    if (state.contains("windows")) {
+      require(state.at("windows").is_array(), "recording session windows are invalid");
+      for (const auto &window : state.at("windows")) {
+        if (text(window, "trigger", "") != "critic_candidate" ||
+            text(object(window, "capture_context"), "profile_id", "") != profile_id) continue;
+        add(window, window, text(window, "id", ""), false);
+      }
+    }
   }
   for (const auto &[id, report] : entries(context.profile, "incident_requests"))
     add(report, object(report, "window"), id, false);
@@ -423,7 +442,7 @@ int operator_main(const std::string &command, int argc, char **argv) {
     }
     require(command != "investigate" || !id.empty(), "an incident ID is required; run rearguard history");
     const Context context(store);
-    const auto rows = context.profile.empty() ? Json::array() : incidents(context);
+    const auto rows = context.profile.empty() ? Json::array() : incidents(context, command != "profile");
     if (command == "profile") {
       const auto view = profile_view(context, rows);
       if (json) std::cout << view.dump(2) << '\n'; else print_profile(context, view);

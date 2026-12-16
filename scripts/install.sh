@@ -26,15 +26,30 @@ REPO="${HARNESS_REPO:-RetryWorld/harness}"
 VERSION="${1:-${HARNESS_VERSION:-latest}}"
 INSTALL_DIR="${HARNESS_INSTALL_DIR:-$HOME/.harness}"
 
-err() { echo "error: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || err "'$1' is required but not found on PATH"; }
-if [ -t 1 ] && [ "${NO_COLOR:-}" = "" ] && [ "${TERM:-}" != "dumb" ]; then
-  CYAN='\033[1;36m'; GREEN='\033[1;32m'; DIM='\033[2m'; RESET='\033[0m'
+# Match the native CLI palette. Keep escape sequences separate from message
+# arguments: paths, versions and command output must never be printf formats.
+if [ -t 1 ] && [ "${NO_COLOR+x}" != x ] && [ "${TERM:-}" != "dumb" ]; then
+  BRONZE="$(printf '\033[38;2;185;130;77m')"
+  BOLD="$(printf '\033[1m')"
+  RESET="$(printf '\033[0m')"
 else
-  CYAN=''; GREEN=''; DIM=''; RESET=''
+  BRONZE=''; BOLD=''; RESET=''
 fi
-step() { printf '%b\n' "${CYAN}›${RESET} $*"; }
-okay() { printf '%b\n' "${GREEN}✓${RESET} $*"; }
+err() { printf '  Error: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || err "'$1' is required but not found on PATH"; }
+step() { printf '  %s›%s %s\n' "$BRONZE" "$RESET" "$*"; }
+okay() { printf '  %s✓%s %s\n' "$BRONZE" "$RESET" "$*"; }
+# Successful dependency/integration checks are summarized in this surface.
+# Retain their full diagnostics for a failed step, then clean the private temp
+# directory on exit. Never turn failed installation or verification into success.
+run_checked() {
+  _failure="$1"
+  shift
+  if "$@" >"$WORK/step.log" 2>&1; then return 0; fi
+  printf '\n' >&2
+  cat "$WORK/step.log" >&2
+  err "$_failure"
+}
 
 need curl
 need tar
@@ -52,7 +67,9 @@ case "$(uname -m)" in
 esac
 TARGET="${ARCH}-${OS_TAG}"
 
-printf '\n%b\n\n' "${CYAN}Rearguard${RESET} ${DIM}Harness CLI installer${RESET}"
+if [ -z "${REARGUARD_UPDATE_FROM:-}" ]; then
+  printf '%srearguard%s  %sInstall%s\n\n' "$BRONZE" "$RESET" "$BOLD" "$RESET"
+fi
 step "Target: $TARGET"
 
 if [ "$VERSION" = "latest" ]; then
@@ -125,8 +142,8 @@ EXTRACTED_RUNTIME_INSTALLER="$EXTRACTED_ROOT/share/harness/install/install_runti
 [ -r "$EXTRACTED_RUNTIME_CONTRACT" ] || err "release is missing its edge runtime contract"
 [ -x "$EXTRACTED_RUNTIME_INSTALLER" ] || err "release is missing its ROS runtime installer"
 step "Installing ROS 2 Jazzy recording runtime when needed"
-"$EXTRACTED_RUNTIME_INSTALLER"
-"$EXTRACTED_RUNTIME_INSTALLER" --check
+run_checked "could not install ROS 2 recording dependencies" "$EXTRACTED_RUNTIME_INSTALLER"
+run_checked "ROS 2 recording dependency verification failed" "$EXTRACTED_RUNTIME_INSTALLER" --check
 okay "ROS 2 and MCAP recording are ready"
 
 # An upgrade must not leave the previous executable mapped into a running
@@ -135,19 +152,18 @@ okay "ROS 2 and MCAP recording are ready"
 EXISTING_BIN="$INSTALL_DIR/bin/rearguard"
 if [ -x "$EXISTING_BIN" ]; then
   step "Stopping the existing Rearguard service for upgrade"
-  "$EXISTING_BIN" service stop >/dev/null \
-    || err "could not stop the existing Rearguard service"
+  run_checked "could not stop the existing Rearguard service" "$EXISTING_BIN" service stop
 fi
 
 mkdir -p "$INSTALL_DIR"
-rm -rf "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$INSTALL_DIR/include" "$INSTALL_DIR/share"
+rm -rf "${INSTALL_DIR:?}/bin" "${INSTALL_DIR:?}/lib" "${INSTALL_DIR:?}/include" "${INSTALL_DIR:?}/share"
 cp -r "$EXTRACTED_ROOT/." "$INSTALL_DIR/"
 
 step "Installing packaged recovery integrations"
-python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR" \
-  || err "could not install packaged recovery integrations"
-python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR" --check \
-  || err "recovery integration verification failed"
+run_checked "could not install packaged recovery integrations" \
+  python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR"
+run_checked "recovery integration verification failed" \
+  python3 "$INSTALL_DIR/share/harness/install/install_integrations.py" --prefix "$INSTALL_DIR" --check
 okay "Recovery and hardware adapters are installed"
 
 RUNTIME_CONTRACT="$INSTALL_DIR/share/harness/runtime/edge-runtime.json"
@@ -163,7 +179,7 @@ step "Checking installed CLI"
 # `abi` exercises the installed shared library through the C ABI, so this
 # catches an unpacked tree whose binary and .so disagree -- not just a file
 # that happens to exist.
-"$BIN" abi
+run_checked "installed CLI and kernel ABI check failed" "$BIN" abi
 okay "CLI is ready"
 
 CRITIC_BIN="$INSTALL_DIR/bin/harness_critic"
@@ -173,13 +189,12 @@ grep -q '"critic_activation"[[:space:]]*:[[:space:]]*"after_profile_setup"' "$RU
   || err "release permits critic activation before profile setup"
 okay "Critic inference is gated on completed profile setup"
 
-# State and pairing credentials intentionally survive uninstall/reinstall. A
+# State and pairing credentials survive updates and interrupted installations. A
 # successful install must restore the supervisor that owns those durable files,
 # rather than leave a configured robot silently stopped. On a first install the
 # same service starts in its waiting-for-pairing/assignment state.
 step "Starting Rearguard service"
-"$BIN" service start >/dev/null \
-  || err "installed CLI could not start the Rearguard service"
+run_checked "installed CLI could not start the Rearguard service" "$BIN" service start
 SERVICE_STATUS="$("$BIN" service status)" \
   || err "could not verify the Rearguard service after startup"
 printf '%s\n' "$SERVICE_STATUS" | \
@@ -212,7 +227,8 @@ case "${SHELL:-}" in
     ;;
 esac
 
-printf '\n%b\n' "${GREEN}✓ Installed Rearguard CLI ${RELEASE_VERSION}${RESET} ${DIM}($TARGET)${RESET}"
+printf '\n'
+okay "Installed Rearguard CLI $RELEASE_VERSION ($TARGET)"
 if ! command -v rearguard >/dev/null 2>&1; then
-  printf '%b\n' "${DIM}  PATH saved for future terminals; the install one-liner exports it in this terminal.${RESET}"
+  printf '  %s\n' "PATH saved for future terminals; the install one-liner exports it in this terminal."
 fi

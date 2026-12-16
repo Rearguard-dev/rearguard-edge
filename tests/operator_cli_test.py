@@ -186,6 +186,42 @@ class OperatorCliTests(unittest.TestCase):
         self.assertEqual(page["total"], 123)
         self.assertEqual(len(page["incidents"]), 10)
 
+    def test_profile_never_opens_the_unbounded_device_journal(self):
+        candidate = self.candidate()
+        self.profile["candidates"] = {candidate["id"]: candidate}
+        self.save_profile()
+        # Opening this FIFO for reading would block with no writer. A summary
+        # must use snapshots, regardless of the device journal's size/type.
+        os.mkfifo(self.state / "events.jsonl")
+        result = self.json_call("profile")
+        self.assertEqual(result["last_hour"]["incidents"], 1)
+
+    def test_profile_counts_saved_pending_windows_and_deduplicates_candidates(self):
+        candidate = self.candidate()
+        self.profile["candidates"] = {candidate["id"]: candidate}
+        self.save_profile()
+        pending = self.candidate(identifier="pending", window_id="pending-window", mode="online")
+        windows = []
+        for value in [candidate, pending]:
+            windows.append({**value["window"], "status": "collecting",
+                            "detection": value["detection"]})
+        foreign = json.loads(json.dumps(windows[1]))
+        foreign["id"] = "foreign"
+        foreign["capture_context"]["profile_id"] = "another-profile"
+        session = self.service / "sessions" / "active"
+        self.write_json(session / "state.json", {"windows": [*windows, foreign]})
+        status = json.loads((self.service / "status.json").read_text())
+        self.write_json(self.service / "status.json", {**status, "session": str(session)})
+        counts = self.json_call("profile")["last_hour"]
+        self.assertEqual(counts["incidents"], 2)
+        self.assertEqual(counts["shadow_detected"], 1)
+        self.assertEqual(counts["online_detected"], 1)
+
+    def test_profile_is_independent_of_backend_configuration(self):
+        self.env.update({"REARGUARD_BACKEND_URL": "https://127.0.0.1:1",
+                         "HTTPS_PROXY": "http://127.0.0.1:1"})
+        self.assertEqual(self.json_call("profile")["profile_id"], "profile-a")
+
     def test_unknown_simulation_future_and_old_times(self):
         unknown = self.candidate("unknown", "unknown-window")
         unknown["window"].pop("capture_context")

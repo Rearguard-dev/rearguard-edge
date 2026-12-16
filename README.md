@@ -147,6 +147,11 @@ rearguard history --store /path/to/profile-store
 rearguard investigate INCIDENT_ID --store /path/to/profile-store
 ```
 
+`profile` reads the local workflow SQLite snapshot and the observer's saved
+session state. It makes no backend request and does not replay the device event
+journal. History and investigation may also consult that local journal to recover
+older marked windows.
+
 ### Device events and automation
 
 ```bash
@@ -176,6 +181,11 @@ Updates use the bundled release installer, verify the downloaded artifact, and
 restart the service. Pairing credentials, profile stores and recordings are
 preserved. Observation pauses during the restart. To select a published release,
 use `rearguard update --version VERSION`, replacing `VERSION` with its release tag.
+
+First install and updates use the same bronze progress formatting. Successful
+checks show readable summaries; a failed step prints its detailed diagnostics.
+An upgrade started by an older installed CLI uses that release's bundled
+installer, so the new formatting takes effect once the updated installer is used.
 
 State, profile stores, sessions, the event journal and service logs normally live
 under `~/.local/state/rearguard` (`$XDG_STATE_HOME/rearguard` when set). Override
