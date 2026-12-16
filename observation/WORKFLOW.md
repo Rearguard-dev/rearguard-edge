@@ -457,14 +457,44 @@ Rollout order: apply `db/0058_edge_profile_notifications.sql`, deploy the backen
 release/update the edge. Older edges continue using the existing commands API;
 new edges require the notification endpoint for prompt remote-change delivery.
 
+With migration `db/0059_profile_configuration_sync.sql`, edges advertise
+`profile_configuration_v1` and receive the entire desired proposition set as
+`set_profile_configuration`. The snapshot's `profile_configuration` is the
+acknowledged configuration revision, separate from the workflow revision. The
+transaction updates additions, removals, definitions, recovery settings and
+execution modes together. Stale/reused configuration revisions are rejected.
+Empty selection removes all active propositions. Historical incidents,
+deployments and archived proposition records remain available for audit.
+
+Mode-only edits preserve evidence and approvals. Definition edits clear active
+training examples; recovery-action/settings edits invalidate the old attachment
+and supersede its preparation work. Deleted/redefined model heads cannot keep
+creating incidents from a cached physical model. Changes during an active
+recovery retain a verified fallback hold, never an automatic policy release.
+Local authoring must use the saved configuration once this protocol is active.
+
+`recovery_preparation` and `recovery_installation.preparation` distinguish the
+configured action from an installed executable route. Accepted evidence stages
+a stable-ID recipe request automatically, including after incident collection;
+duplicate deliveries and mode-only changes do not create duplicate jobs. Missing
+evidence or execution topology produces concrete blockers. Recipe validation,
+exact-content approval, workcell facts and controller ownership remain required
+before actuation. The standard retreat recipe uses the action ID rather than
+its display label. `rearguard profile --json` exposes the configured recovery
+action and preparation independently of the approved recovery attachment.
+
+Roll out migration 0059 and the backend model-selection changes, then release
+and install the edge update with `rearguard update`. Nothing in this protocol
+rewrites the deployment checkout or requires a provider SDK in the client edge.
+
 The observer publishes profile revisions as JSON `std_msgs/msg/String` on
 `/rearguard/observation/s_<session-id>/profile`, reliable/transient-local depth 1,
 and records them in its bag. Incoming review requests can use the existing
 session `/requests` and `/responses` topics with `operation: workflow` and a
 `workflow_request` containing the same versioned request envelope used by
 `Store.apply`. Local CLI mutations use the same store; the observer picks up
-new revisions. Until an approved controller bundle is installed, the profile
-remains in shadow mode; observer `status.runtime` is the live coordinator
+new revisions. Configured online modes remain visible when an approved controller
+bundle is missing; enforcement stays blocked. Observer `status.runtime` is the live coordinator
 status. Actor names are audit labels on this trusted local interface. Remote
 reviewers authenticate through Supabase, and commands remain bound to the
 exact request, revision, and content hashes.

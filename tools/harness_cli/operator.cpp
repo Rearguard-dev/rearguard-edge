@@ -264,10 +264,13 @@ Json profile_view(const Context &context, const Json &rows) {
     const auto route = runtime.value("profile_revision", Json(nullptr)) == s.value("revision", Json(nullptr))
       ? object(object(runtime, "routes"), id) : Json::object();
     propositions.push_back({{"runtime_status", text(route, "status", "not confirmed")}, {"id", id}, {"description", text(proposition, "description", id)},
-      {"configured_mode", mode(s, id)}, {"detector_status", text(proposition, "detector_status")}, {"recovery", recovery}});
+      {"configured_mode", mode(s, id)}, {"detector_status", text(proposition, "detector_status")}, {"recovery", recovery},
+      {"recovery_action",proposition.value("recovery_action",Json(nullptr))},
+      {"recovery_preparation",object(object(s,"recovery_preparation"),id)}});
   }
   const auto embodiment = object(object(s, "critic_context"), "embodiment");
   return {{"profile_id", s.value("profile_id", Json(nullptr))}, {"revision", s.value("revision", Json(nullptr))},
+    {"configuration_revision",object(s,"profile_configuration").value("configuration_revision",Json(nullptr))},
     {"selection", context.explicit_store ? "explicit_store" : "service_assignment"},
     {"monitoring", context.monitoring()},
     {"embodiment", text(embodiment, "class_id", text(context.config, "embodiment", text(object(s, "binding"), "robot")))},
@@ -386,7 +389,7 @@ int lifecycle_main(const std::string &command, int argc, char **argv) {
     ui::heading(command == "status" ? "Status" : "Service");
     if (command != "status") {
       const auto state = text(result, "status");
-      ui::line(state == "not_running" ? "Service is already stopped." :
+      ui::success(state == "not_running" ? "Service is already stopped." :
                state == "stopped" ? "Service stopped." :
                state == "already_running" ? "Service is already running." : "Service started.");
       if (result.contains("pid")) ui::field("Process", text(result, "pid"));

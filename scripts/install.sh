@@ -35,7 +35,7 @@ if [ -t 1 ] && [ "${NO_COLOR+x}" != x ] && [ "${TERM:-}" != "dumb" ]; then
 else
   BRONZE=''; BOLD=''; RESET=''
 fi
-err() { printf '  Error: %s\n' "$*" >&2; exit 1; }
+err() { printf '  %s✗%s Error: %s\n' "$BRONZE" "$RESET" "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || err "'$1' is required but not found on PATH"; }
 step() { printf '  %s›%s %s\n' "$BRONZE" "$RESET" "$*"; }
 okay() { printf '  %s✓%s %s\n' "$BRONZE" "$RESET" "$*"; }
@@ -47,7 +47,10 @@ run_checked() {
   shift
   if "$@" >"$WORK/step.log" 2>&1; then return 0; fi
   printf '\n' >&2
-  cat "$WORK/step.log" >&2
+  # Dependency tools may force their own palette even with redirected output.
+  # Preserve diagnostic text while removing their SGR color/style sequences.
+  _diagnostic_escape="$(printf '\033')"
+  sed "s/${_diagnostic_escape}\[[0-9;:]*m//g" "$WORK/step.log" >&2
   err "$_failure"
 }
 

@@ -190,7 +190,7 @@ bool report_scan_event(const std::string& api_url, const std::string& anon_key,
     if (emit_error) {
         const auto request_bytes = request.dump().size();
         std::fprintf(stderr,
-                     "error: could not stream setup scan event (%zu bytes): %s\n",
+                     "✗ error: could not stream setup scan event (%zu bytes): %s\n",
                      request_bytes, harness::terminal::safe(response_message(result)).c_str());
     }
     return false;
@@ -493,16 +493,16 @@ int run_connect(const ConnectOptions& options) {
     const std::string device_name = options.device_name.empty() ? default_device_name()
                                                                   : options.device_name;
     if (api_url.empty() || anon_key.empty()) {
-        std::fprintf(stderr, "error: Rearguard cloud configuration is missing\n");
+        std::fprintf(stderr, "✗ error: Rearguard cloud configuration is missing\n");
         return 1;
     }
     if (device_name.empty() || device_name.size() > 80) {
-        std::fprintf(stderr, "error: device name must contain 1 to 80 characters\n");
+        std::fprintf(stderr, "✗ error: device name must contain 1 to 80 characters\n");
         return 1;
     }
 
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-        std::fprintf(stderr, "error: could not initialize HTTPS support\n");
+        std::fprintf(stderr, "✗ error: could not initialize HTTPS support\n");
         return 1;
     }
     struct CurlCleanup {
@@ -511,7 +511,7 @@ int run_connect(const ConnectOptions& options) {
 
     const std::string secret = random_secret();
     if (secret.empty()) {
-        std::fprintf(stderr, "error: operating-system random number generation failed\n");
+        std::fprintf(stderr, "✗ error: operating-system random number generation failed\n");
         return 1;
     }
 
@@ -520,7 +520,7 @@ int run_connect(const ConnectOptions& options) {
                                          {"p_device_secret", secret}});
     const Json start = first_row(started);
     if (!start.contains("pairing_id") || !start.contains("user_code")) {
-        std::fprintf(stderr, "error: could not start device pairing: %s\n",
+        std::fprintf(stderr, "✗ error: could not start device pairing: %s\n",
                      harness::terminal::safe(response_message(started)).c_str());
         return 1;
     }
@@ -573,7 +573,7 @@ int run_connect(const ConnectOptions& options) {
         const Json poll = first_row(polled);
         if (!poll.contains("status")) {
             if (polled.status >= 400 || !polled.error.empty()) {
-                std::fprintf(stderr, "error: pairing check failed: %s\n",
+                std::fprintf(stderr, "✗ error: pairing check failed: %s\n",
                              harness::terminal::safe(response_message(polled)).c_str());
                 ::signal(SIGINT, previous_handler);
                 return 1;
@@ -584,7 +584,7 @@ int run_connect(const ConnectOptions& options) {
         if (status == "pending") continue;
         if (status == "expired") break;
         if (status != "approved" || !poll.contains("device_id")) {
-            std::fprintf(stderr, "error: server returned an invalid pairing result\n");
+            std::fprintf(stderr, "✗ error: server returned an invalid pairing result\n");
             ::signal(SIGINT, previous_handler);
             return 1;
         }
@@ -600,7 +600,7 @@ int run_connect(const ConnectOptions& options) {
                                {"backend_url", getenv_or("REARGUARD_BACKEND_URL",
                                                          kDefaultBackendUrl)}};
         if (!save_credentials(credentials, credential_path, save_error)) {
-            std::fprintf(stderr, "error: paired, but could not save credentials: %s\n",
+            std::fprintf(stderr, "✗ error: paired, but could not save credentials: %s\n",
                          harness::terminal::safe(save_error).c_str());
             ::signal(SIGINT, previous_handler);
             return 1;
@@ -641,7 +641,7 @@ int run_connect(const ConnectOptions& options) {
         } catch (const std::exception& error) {
             harness::observation::record_event(
                 "service", "auto_start", "failure", {{"message", error.what()}});
-            std::fprintf(stderr, "error: paired, but could not start harness service: %s\n",
+            std::fprintf(stderr, "✗ error: paired, but could not start harness service: %s\n",
                          harness::terminal::safe(error.what()).c_str());
             return 1;
         }
@@ -651,7 +651,7 @@ int run_connect(const ConnectOptions& options) {
     if (interrupted) {
         std::fprintf(stderr, "\nPairing cancelled.\n");
     } else {
-        std::fprintf(stderr, "error: pairing code expired; run rearguard connect again\n");
+        std::fprintf(stderr, "✗ error: pairing code expired; run rearguard connect again\n");
     }
     return 1;
 }

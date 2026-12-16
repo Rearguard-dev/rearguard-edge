@@ -9,7 +9,9 @@ inline Json recovery_installation(const Json &s) {
   Json result = {{"schema_version",1},{"kind","recovery_installation"},
     {"profile_id",s.at("profile_id")},{"profile_revision",s.at("revision")},
     {"binding_hash",s.at("binding_hash")},{"status","shadow"},
-    {"deployments",Json::object()},{"blockers",Json::array()}};
+    {"deployments",Json::object()},{"blockers",Json::array()},
+    {"configuration_revision",s.value("profile_configuration",Json::object()).value("configuration_revision",Json(nullptr))},
+    {"preparation",s.value("recovery_preparation",Json::object())}};
   const auto installed = installed_recovery_routes(s);
   const auto modes = s.value("proposition_modes",Json::object());
   std::set<std::string> online;

@@ -116,6 +116,7 @@ struct Fixture {
                       {"confidence_min", threshold},
                       {"timeout_ms", 1000},
                       {"retry_budget", 1}}}};
+    if (j.contains("recovery_action")) content["contract"]["selected_recovery_action"]=j.at("recovery_action");
     content["validation"] =
         artifact("validation_report",
                  {{"passed", true},
@@ -1459,6 +1460,90 @@ void runtime_tests() {
   check(r.step({}, 5)["kind"] == "blocked", "deployment change blocks without takeover");
 }
 } // namespace
+void profile_configuration_tests() {
+  Fixture f;
+  Json desired={{"configuration_revision",8},{"propositions",{
+    {"grasp",{{"id","grasp"},{"boundary","Grasp was not established"},{"execution_mode","online"},
+      {"recovery_action","retreat_checkpoint"}}},
+    {"retention",{{"id","retention"},{"boundary","Object was dropped"},{"execution_mode","shadow"},
+      {"recovery_action","pause_reobserve"}}}}}};
+  f.apply("set_profile_configuration",desired);
+  auto state=f.store.snapshot();
+  check(state.at("propositions").size()==2 && state.at("proposition_modes").at("grasp")=="online",
+    "authoritative profile installs new propositions and modes atomically");
+  check(state.at("propositions").at("grasp").at("recovery_action")=="retreat_checkpoint" &&
+    state.at("propositions").at("grasp").at("recovery").is_null(),"selected recovery never fabricates approval");
+  check(!state.at("recovery_preparation").at("grasp").at("blockers").empty(),
+    "new propositions report evidence required before physical validation");
+  const auto original=state.at("propositions").at("grasp");
+  f.apply("set_profile_configuration",desired);
+  check(f.store.snapshot().at("propositions").at("grasp")==original,"same configuration preserves runtime state");
+  auto c=f.candidate();
+  f.apply("accept_failure",{{"candidate_id",c.at("id")},{"proposition_id","grasp"},
+    {"description","Grasp was not established"},{"guidance","Retreat and realign"}});
+  state=f.store.snapshot();
+  check(state.at("jobs").size()==1 && state.at("jobs").begin().value().at("recovery_action")=="retreat_checkpoint",
+    "accepted evidence automatically prepares the selected action by stable ID");
+  check(state.at("recovery_preparation").at("grasp").at("status")=="workcell_integration_required",
+    "missing physical topology is explicit and never fabricated");
+  desired["configuration_revision"]=9;
+  desired["propositions"]["grasp"]["execution_mode"]="shadow";
+  f.apply("set_profile_configuration",desired);
+  state=f.store.snapshot();
+  check(state.at("jobs").size()==1 && state.at("propositions").at("grasp").at("snapshots").size()==1,
+    "mode changes retain evidence and do not duplicate preparation");
+  desired["configuration_revision"]=10;
+  desired["propositions"]["grasp"]["recovery_action"]="halt_until_operator";
+  f.apply("set_profile_configuration",desired);
+  state=f.store.snapshot();
+  check(state.at("jobs").size()==2 && state.at("propositions").at("grasp").at("snapshots").size()==1,
+    "action edits supersede preparation without losing detection evidence");
+  desired["configuration_revision"]=11;
+  desired["propositions"].erase("retention");
+  desired["propositions"]["grasp"]["boundary"]="Different semantic boundary";
+  f.apply("set_profile_configuration",desired);
+  state=f.store.snapshot();
+  check(!state.at("propositions").contains("retention") && state.at("proposition_history").contains("retention") &&
+    !state.at("proposition_modes").contains("retention"),"deleted propositions leave the active set but retain audit history");
+  check(state.at("propositions").at("grasp").at("snapshots").empty() && !state.at("failures").empty(),
+    "semantic edits invalidate old training examples while retaining incident history");
+  rejects([&]{ auto bad=desired;bad["configuration_revision"]=10;f.apply("set_profile_configuration",bad); },"stale profile");
+  rejects([&]{ auto bad=desired;bad["propositions"]=Json::object();f.apply("set_profile_configuration",bad); },"revision reused");
+  rejects([&]{ auto bad=desired;bad["configuration_revision"]=12;bad["propositions"]["grasp"]["recovery_action"]="invented";
+    f.apply("set_profile_configuration",bad); },"unknown recovery action");
+  check(f.store.snapshot().at("profile_configuration")==desired,"rejected edits roll back atomically");
+  desired["configuration_revision"]=12;desired["propositions"]=Json::object();
+  f.apply("set_profile_configuration",desired);
+  check(f.store.snapshot().at("propositions").empty() && installed_recovery_routes(f.store.snapshot()).empty(),
+    "removing the final proposition clears the runtime set");
+  Fixture live;
+  const auto deployed=live.deploy(true);
+  FakeCritic critic;FakeController controller;
+  critic.detection->deployment_validated=true;critic.detection->deployment_id=deployed.at("id");
+  critic.detection->proposition_id="target_moved";
+  Runtime runtime(live.store,critic,controller);runtime.activate();
+  check(runtime.step({},0).at("kind")=="recovery_started","fixture has actual recovery authority before the edit");
+  live.apply("set_profile_configuration",{{"configuration_revision",1},{"propositions",Json::object()}});
+  check(runtime.step({},.1).at("kind")=="fallback" && controller.holds==1,
+    "deleting an active proposition retains a verified hold instead of releasing to policy");
+  check(live.store.snapshot().at("deployments").contains(deployed.at("id").get<std::string>()) &&
+    installed_recovery_routes(live.store.snapshot()).empty(),"deletion revokes the active route but preserves its audit record");
+  Fixture managed;
+  Json configured={{"configuration_revision",1},{"propositions",{{"target_moved",{
+    {"boundary","Target moved"},{"recovery_action","retreat_checkpoint"},{"execution_mode","online"}}}}}};
+  managed.apply("set_profile_configuration",configured);
+  const auto installed=managed.deploy(true);
+  configured["configuration_revision"]=2;configured["propositions"]["target_moved"]["execution_mode"]="shadow";
+  managed.apply("set_profile_configuration",configured);
+  check(installed_recovery_routes(managed.store.snapshot()).at("target_moved")==installed.at("id"),
+    "mode-only edits preserve the exact approved deployment for later reactivation");
+  configured["configuration_revision"]=3;configured["propositions"]["target_moved"]["recovery_action"]="pause_reobserve";
+  managed.apply("set_profile_configuration",configured);
+  check(installed_recovery_routes(managed.store.snapshot()).empty() &&
+    managed.store.snapshot().at("propositions").at("target_moved").at("recovery").is_null(),
+    "changing recovery action revokes the previous route and attachment");
+  rejects([&]{managed.apply("deploy",{{"bundle_id",installed.at("bundle_id")}});},"only current approved");
+}
 int main() {
   try {
     event_tests();
@@ -1477,6 +1562,7 @@ int main() {
     incident_timing_tests();
     capture_context_tests();
     workflow_tests();
+    profile_configuration_tests();
     recipe_workflow_tests();
     handover_tests();
     authorization_tests();

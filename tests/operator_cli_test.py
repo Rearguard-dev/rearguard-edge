@@ -4,9 +4,13 @@ Usage: python3 edge/tests/operator_cli_test.py /path/to/rearguard
 No robot, home directory, daemon, pairing credential or network is used.
 """
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
+import pty
+import re
+import select
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -19,6 +23,59 @@ CLI = Path(sys.argv.pop(1)).resolve()
 
 
 class OperatorCliTests(unittest.TestCase):
+    def test_terminal_outputs_use_only_the_bronze_palette(self):
+        events = [{"component": "observer", "action": "sample", "status": status,
+                   "wall_ns": self.now, "detail": {"message": status}}
+                  for status in ["success", "failure"]]
+        (self.state / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        for plain in [False, True]:
+            for args in [("help",), ("events",), ("investigate", "missing")]:
+                with self.subTest(command=args, plain=plain):
+                    env = {**self.env, "TERM": "xterm-256color"}
+                    if not plain:
+                        env.pop("NO_COLOR", None)
+                    master, slave = pty.openpty()
+                    process = subprocess.Popen([str(CLI), *args], env=env,
+                                               stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+                    os.close(slave)
+                    output = b""
+                    deadline = time.monotonic() + 10
+                    try:
+                        while True:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                self.fail("terminal capture timed out")
+                            if not select.select([master], [], [], remaining)[0]:
+                                continue
+                            try:
+                                chunk = os.read(master, 65536)
+                            except OSError as error:
+                                if error.errno == errno.EIO:
+                                    break
+                                raise
+                            if not chunk:
+                                break
+                            output += chunk
+                        returncode = process.wait(timeout=5)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait()
+                        os.close(master)
+                    self.assertEqual(returncode, 1 if args[0] == "investigate" else 0)
+                    text = output.decode()
+                    styles = set(re.findall(r"\x1b\[([0-9;:]*)m", text))
+                    if plain:
+                        self.assertNotIn("\x1b", text)
+                    else:
+                        self.assertIn("38;2;185;130;77", styles)
+                        self.assertLessEqual(styles, {"0", "1", "2", "38;2;185;130;77"})
+                    if args[0] == "events":
+                        self.assertIn("✓ SUCCESS", text)
+                        self.assertIn("✗ FAILURE", text)
+                    if args[0] == "investigate":
+                        self.assertIn("✗ ERROR", text)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="rearguard-operator-test-")
         self.addCleanup(self.temp.cleanup)

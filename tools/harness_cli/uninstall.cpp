@@ -291,7 +291,7 @@ int run_uninstall(const UninstallOptions& options) {
     } else {
         const std::string exe = executable_path();
         if (exe.empty()) {
-            std::fprintf(stderr, "error: cannot determine this binary's location; "
+            std::fprintf(stderr, "✗ error: cannot determine this binary's location; "
                                  "pass --prefix <dir>\n");
             return 1;
         }
@@ -303,7 +303,7 @@ int run_uninstall(const UninstallOptions& options) {
     std::string why_not;
     if (!looks_like_install_root(prefix, why_not)) {
         std::fprintf(stderr,
-                     "error: %s does not look like a harness installation (%s)\n"
+                     "✗ error: %s does not look like a harness installation (%s)\n"
                      "       refusing to delete anything.\n",
                      prefix.string().c_str(), why_not.c_str());
         if (options.prefix.empty()) {
@@ -333,7 +333,7 @@ int run_uninstall(const UninstallOptions& options) {
         if (!fs::exists(persistent, ec)) continue;
         std::string safety_error;
         if (!safe_persistent_target(persistent, prefix, safety_error)) {
-            std::fprintf(stderr, "error: %s\n", safety_error.c_str());
+            std::fprintf(stderr, "✗ error: %s\n", safety_error.c_str());
             return 1;
         }
         targets.push_back(persistent);
@@ -386,7 +386,7 @@ int run_uninstall(const UninstallOptions& options) {
     try {
         harness::observation::stop_service_if_running();
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "error: cannot stop harness service before uninstall: %s\n",
+        std::fprintf(stderr, "✗ error: cannot stop harness service before uninstall: %s\n",
                      error.what());
         return 1;
     }
@@ -404,7 +404,7 @@ int run_uninstall(const UninstallOptions& options) {
         }
         int status = 0;
         if (child < 0 || ::waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-            std::fprintf(stderr, "error: could not detach robot integrations; preserving installed files\n");
+            std::fprintf(stderr, "✗ error: could not detach robot integrations; preserving installed files\n");
             return 1;
         }
     }
@@ -412,7 +412,7 @@ int run_uninstall(const UninstallOptions& options) {
         std::error_code ec;
         fs::remove_all(t, ec);
         if (ec) {
-            std::fprintf(stderr, "error: failed to remove %s: %s\n", t.string().c_str(),
+            std::fprintf(stderr, "✗ error: failed to remove %s: %s\n", t.string().c_str(),
                          ec.message().c_str());
             failures++;
         }
@@ -421,7 +421,7 @@ int run_uninstall(const UninstallOptions& options) {
     for (const auto& hit : rc_hits) {
         std::string error;
         if (!strip_rc_entry(hit.file, prefix, error)) {
-            std::fprintf(stderr, "error: %s (remove this line by hand: %s)\n", error.c_str(),
+            std::fprintf(stderr, "✗ error: %s (remove this line by hand: %s)\n", error.c_str(),
                          hit.line.c_str());
             failures++;
         }

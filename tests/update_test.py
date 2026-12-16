@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import pty
+import re
 import select
 from pathlib import Path
 import shutil
@@ -84,7 +85,7 @@ case "$1" in
 esac
 '''.replace('VERSION', version))
         executable(package / 'bin/harness_critic', '#!/bin/sh\nexit 2\n')
-        executable(package / 'share/harness/install/install_runtime_deps.sh', '#!/bin/sh\nprintf \'{\"runtime_check\":true}\\n\'\n[ \"${TEST_RUNTIME_FAIL:-0}\" != 1 ] || { echo \'runtime dependency diagnostic\'; exit 7; }\n')
+        executable(package / 'share/harness/install/install_runtime_deps.sh', '#!/bin/sh\nprintf \'{"runtime_check":true}\\n\'\nif [ "${TEST_RUNTIME_FAIL:-0}" = 1 ]; then\n  printf \'\\033[32mruntime dependency diagnostic\\033[0m\\n\'\n  exit 7\nfi\n')
         # A full upgrade replaces the bundled updater while its copied script runs.
         shutil.copy2(INSTALLER, package / 'share/harness/install/install.sh')
         shutil.copy2(INSTALLER.parent / 'install_integrations.py',
@@ -233,8 +234,8 @@ esac
                     self.assertNotIn('\x1b', result.stdout)
                 else:
                     self.assertIn('\x1b[38;2;185;130;77m', result.stdout)
-                    self.assertNotIn('\x1b[1;36m', result.stdout)
-                    self.assertNotIn('\x1b[1;32m', result.stdout)
+                    styles = set(re.findall(r'\x1b\[([0-9;:]*)m', result.stdout))
+                    self.assertLessEqual(styles, {'0', '1', '2', '38;2;185;130;77'})
                 self.assertIn('Available: 9.8.7', result.stdout)
         self.preserved()
 
@@ -244,6 +245,8 @@ esac
         result = self.run_cli()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('runtime dependency diagnostic', result.stderr)
+        self.assertIn('✗ Error:', result.stderr)
+        self.assertNotIn('\x1b', result.stderr)
         self.assertIn('could not install ROS 2 recording dependencies', result.stderr)
         self.assertEqual((self.prefix / 'bin/rearguard').read_bytes(), before)
         self.assertFalse((self.root / 'installed-actions').exists())

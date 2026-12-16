@@ -91,14 +91,14 @@ int run_purge(const PurgeOptions& options) {
     fs::path target;
     std::string safety_error;
     if (!safe_state_root(harness::observation::state_root(), target, safety_error)) {
-        std::fprintf(stderr, "error: %s\n", safety_error.c_str());
+        std::fprintf(stderr, "✗ error: %s\n", safety_error.c_str());
         return 1;
     }
 
     std::error_code ec;
     const bool exists = fs::exists(target, ec);
     if (ec) {
-        std::fprintf(stderr, "error: cannot inspect %s: %s\n", target.string().c_str(),
+        std::fprintf(stderr, "✗ error: cannot inspect %s: %s\n", target.string().c_str(),
                      ec.message().c_str());
         return 1;
     }
@@ -146,14 +146,14 @@ int run_purge(const PurgeOptions& options) {
     try {
         harness::observation::stop_service_if_running();
     } catch (const std::exception& exception) {
-        std::fprintf(stderr, "error: cannot stop Rearguard before purge: %s\n",
+        std::fprintf(stderr, "✗ error: cannot stop Rearguard before purge: %s\n",
                      exception.what());
         return 1;
     }
 
     fs::remove_all(target, ec);
     if (ec) {
-        std::fprintf(stderr, "error: failed to purge %s: %s\n", target.string().c_str(),
+        std::fprintf(stderr, "✗ error: failed to purge %s: %s\n", target.string().c_str(),
                      ec.message().c_str());
         return 1;
     }

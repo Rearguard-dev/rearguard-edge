@@ -3,6 +3,7 @@
 #include "critic_features.hpp"
 #include "recovery_library.hpp"
 #include "execution_binding.hpp"
+#include "profile_configuration.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
@@ -80,6 +81,7 @@ Json snapshot(Database &db) {
   value["capabilities"]["proposition_execution_modes"] = true;
   value["capabilities"]["multi_recovery_routes_v1"] = true;
   value["capabilities"]["execution_binding_v1"] = true;
+  value["capabilities"]["profile_configuration_v1"] = true;
   return value;
 }
 const std::map<std::string, std::string> artifacts = {
@@ -107,6 +109,72 @@ void refresh_critic_readiness(Json &state) {
   state["critic_profile_ready"] = ready;
   state["critic_runtime_status"] =
       ready ? "ready_for_compilation" : "awaiting_profile_setup";
+}
+void prepare_configured_recoveries(Json &s,const Store &store) {
+  if (!s.contains("profile_configuration")) return;
+  Json preparation=Json::object();
+  const auto routes=installed_recovery_routes(s);
+  for (const auto &[id,proposition] : s.at("propositions").items()) {
+    const auto action=proposition.value("recovery_action",std::string{});
+    Json report={{"recovery_action",action},{"configured_mode",s.at("proposition_modes").at(id)},
+      {"status","blocked"},{"blockers",Json::array()}};
+    if (routes.contains(id)) {
+      report["status"]="installed";report["deployment_id"]=routes.at(id);
+    } else if (action.empty()) report["blockers"].push_back("Select a recovery action for this proposition");
+    else {
+      try {
+        const auto &examples=proposition.at("snapshots");
+        require(!examples.empty(),"Accepted evidence for this proposition is required before recovery validation");
+        const auto &failure=s.at("failures").at(examples.back().at("failure_id").get<std::string>());
+        const auto &candidate=s.at("candidates").at(failure.at("candidate_id").get<std::string>());
+        const auto selection_hash=digest(recovery_selection(proposition.at("configuration")));
+        Json selected=nullptr;
+        for (const auto &job : s.at("jobs"))
+          if (job.value("kind","")=="recovery_recipe_request" && job.value("status","")!="superseded" &&
+              job.value("selection_hash","")==selection_hash && job.at("failure_id")==failure.at("id") &&
+              job.at("guidance_revision")==failure.at("guidance_revision") &&
+              (selected.is_null() || job.contains("execution_binding"))) selected=job;
+        if (selected.is_null()) {
+          store.verify_artifact(candidate.at("evidence"),"evidence_mcap");
+          Json job={{"kind","recovery_recipe_request"},{"failure_id",failure.at("id")},
+            {"proposition_id",id},{"guidance_revision",failure.at("guidance_revision")},
+            {"guidance",failure.at("guidance")},{"description",failure.at("description")},
+            {"evidence",candidate.at("evidence")},{"window",candidate.at("window")},
+            {"binding",s.at("binding")},{"binding_hash",s.at("binding_hash")},
+            {"status","awaiting_recipe_validation"},{"requested_by","saved_profile_configuration"},
+            {"selection_configuration_revision",s.at("profile_configuration").at("configuration_revision")},
+            {"recovery_action",action},{"selection_hash",selection_hash}};
+          job["id"]="job-"+digest(job).substr(0,24);
+          job["input_hash"]=digest(job);
+          s["jobs"][job.at("id").get<std::string>()]=job;selected=std::move(job);
+        }
+        report["job_id"]=selected.at("id");
+        Json contract=Json::object();
+        if (selected.contains("execution_binding")) {
+          contract["execution_binding"]=selected.at("execution_binding");
+          contract["execution_binding_hash"]=selected.at("execution_binding_hash");
+        }
+        const auto execution=resolve_execution_binding(s.at("binding"),contract);
+        bool integrated=true;
+        for (const auto *key : {"controller_manager","nominal_controller","recovery_controller",
+                               "fallback_controller","recovery_adapters","recovery_environment"})
+          if (!execution.contains(key)) {
+            integrated=false;report["blockers"].push_back(std::string("Workcell integration is missing ")+key);
+          }
+        report["status"]=integrated?"awaiting_validation":"workcell_integration_required";
+        if (integrated) report["blockers"].push_back("The selected recipe requires validation, exact-content approval and deployment");
+        if (integrated) for (const auto &bundle : s.at("bundles"))
+          if (bundle.at("job_id")==selected.at("id") && bundle.value("status","")!="superseded") {
+            report["bundle_id"]=bundle.at("id");
+            if (bundle.at("status")=="pending_approval") report["status"]="awaiting_approval";
+            else if (bundle.at("status")=="approved") report["status"]="awaiting_deployment";
+            else if (bundle.at("status")=="rejected") report["status"]="rejected";
+          }
+      } catch (const std::exception &error) { report["blockers"].push_back(error.what()); }
+    }
+    preparation[id]=std::move(report);
+  }
+  s["recovery_preparation"]=std::move(preparation);
 }
 void compile_critic(Json &state, const fs::path &root, Ns profile_revision) {
   refresh_critic_readiness(state);
@@ -691,6 +759,10 @@ Json Store::apply_internal(const Json &request, bool queue_sync_receipt) const {
     const auto op = request.at("operation").get<std::string>();
     auto result =
         transition(state, op, request.value("payload", Json::object()), actor);
+    if (op=="set_profile_configuration" || op=="accept_failure" || op=="request_recipe" ||
+        op=="request_demonstration" || op=="submit_bundle" || op=="approve_bundle" ||
+        op=="reject_bundle" || op=="deploy" || op=="deactivate" || op=="set_guidance")
+      prepare_configured_recoveries(state,*this);
     const auto next_revision = state.at("revision").get<Ns>() + 1;
     // Compilation is part of the same transaction as the profile mutation.
     // A crash can expose the old profile+model or the new profile+model, never
@@ -779,7 +851,10 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
         {"id", id}, {"status", status}, {"window", window},
         {"requested_by", actor}, {"candidate_id", candidate_id}};
   }
+  if (op == "set_profile_configuration")
+    return reconcile_profile_configuration(s,p,actor);
   if (op == "set_proposition_modes") {
+    require(!s.contains("profile_configuration"),"Edit execution modes in the saved profile configuration");
     const auto &modes = p.at("modes");
     require(modes.is_object() && modes.size() <= 4096, "invalid proposition modes");
     for (const auto &[id, mode] : modes.items())
@@ -805,6 +880,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     return context;
   }
   if (op == "add_proposition") {
+    require(!s.contains("profile_configuration"),"Add propositions through the saved profile configuration");
     const auto id = required_text(p.at("proposition_id"), "proposition_id");
     const auto description = required_text(p.at("description"), "description");
     const auto &scope = p.at("scope");
@@ -844,6 +920,9 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     require(failure.value("proposition_id", "") == proposition["id"].get<std::string>() &&
                 failure["guidance_revision"] == bundle["guidance_revision"],
             "recovery bundle belongs to a different proposition or stale guidance");
+    if (proposition.contains("configuration"))
+      require(bundle.at("content").at("contract").value("selected_recovery_action",std::string{})==
+        proposition.at("recovery_action").get<std::string>(),"approved bundle differs from the selected recovery action");
     proposition["recovery"] = {{"bundle_id", bundle["id"]},
                                 {"content_hash", bundle["content_hash"]}};
     return proposition;
@@ -964,6 +1043,7 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     require(!(p.contains("proposition_id") && p.contains("new_proposition")),
             "choose either an existing or a new proposition");
     if (p.contains("new_proposition")) {
+      require(!s.contains("profile_configuration"),"Add the proposition to the saved profile before accepting its evidence");
       const auto &draft = p.at("new_proposition");
       const auto proposition_id =
           required_text(draft.at("proposition_id"), "proposition_id");
@@ -1062,6 +1142,11 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
       j["requested_model"] = required_text(p.at("requested_model"), "requested_model");
     if (op == "request_recipe")
       j["proposition_id"] = f["proposition_id"];
+    if (f.contains("proposition_id") && s.contains("profile_configuration")) {
+      const auto &proposition=s.at("propositions").at(f.at("proposition_id").get<std::string>());
+      j["recovery_action"]=proposition.at("recovery_action");
+      j["selection_hash"]=digest(recovery_selection(proposition.at("configuration")));
+    }
     if (op == "request_recipe" && p.contains("execution_binding")) {
       const Json control = {{"execution_binding",p.at("execution_binding")},
         {"execution_binding_hash",p.at("execution_binding_hash")}};
@@ -1079,6 +1164,8 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
                 job["guidance_revision"] == f["guidance_revision"],
             "job is completed or superseded by new guidance");
     auto b = p.at("bundle");
+    if (s.contains("profile_configuration") && f.contains("proposition_id"))
+      require(job.contains("selection_hash"),"Recipe request predates the saved recovery selection; use its current preparation job");
     require(b.at("job_input_hash") == job["input_hash"] &&
                 b.at("binding_hash") == s["binding_hash"],
             "bundle input or binding hash mismatch");
@@ -1086,6 +1173,12 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
             "bundle kind must match the requested workflow");
     verify_bundle_artifacts(*this, b);
     const auto &c = b.at("contract");
+    if (job.contains("selection_hash")) {
+      const auto &proposition=s.at("propositions").at(f.at("proposition_id").get<std::string>());
+      require(job.at("selection_hash")==digest(recovery_selection(proposition.at("configuration"))) &&
+        c.value("selected_recovery_action",std::string{})==job.at("recovery_action").get<std::string>(),
+        "recipe differs from the selected recovery action");
+    }
     for (const auto *key :
          {"evidence_class", "entry_predicate", "completion_predicate",
           "fallback", "controller_id"})
@@ -1165,6 +1258,13 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
     require(b["status"] == "approved" &&
                 f["guidance_revision"] == b["guidance_revision"],
             "only current approved bundles can be deployed");
+    if (s.contains("profile_configuration")) {
+      const auto &proposition=s.at("propositions").at(f.at("proposition_id").get<std::string>());
+      const auto &job=s.at("jobs").at(b.at("job_id").get<std::string>());
+      require(job.value("selection_hash",std::string{})==digest(recovery_selection(proposition.at("configuration"))) &&
+        b.at("content").at("contract").value("selected_recovery_action",std::string{})==
+          proposition.at("recovery_action").get<std::string>(),"deployment differs from the saved recovery selection");
+    }
     verify_bundle_artifacts(*this, b.at("content"));
     auto routes = installed_recovery_routes(s);
     const auto proposition = f.value("proposition_id", "");

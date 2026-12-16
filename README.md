@@ -166,7 +166,10 @@ rearguard investigate INCIDENT_ID --json
 Use `--json` on supported commands for automation; event JSON is emitted one
 record per line. `start` and `stop` also support `--json`.
 
-Readable terminal output uses a bronze accent and wraps long inspection results.
+Readable terminal output uses bronze/copper (`#b9824d`) as its only explicit
+color, including success, failure and error labels, and wraps long inspection results.
+Success is marked with `✓`; failure and errors use `✗`. Text labels remain
+visible, so outcomes are distinguishable when color is disabled too.
 Color is disabled when piped, when `NO_COLOR` is set, or with `TERM=dumb`. JSON
 output remains uncolored.
 

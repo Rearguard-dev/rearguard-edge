@@ -75,10 +75,12 @@ Json workflow(const Options &o) {
     require(fs::create_directory(out), "output directory already exists");
     fs::copy_file(artifact, out / "evidence.mcap");
     atomic_json(out / "request.json", job);
-    if (recipe && job.value("guidance", "") == "Retreat to checkpoint") {
+    if (recipe && (job.value("recovery_action", "") == "retreat_checkpoint" ||
+        (!job.contains("recovery_action") && job.value("guidance", "") == "Retreat to checkpoint"))) {
       const auto binding = job.at("binding");
       require(digest(binding) == job.at("binding_hash").get<std::string>(), "recipe request binding changed");
       Json contract = Json::object();
+      if (job.contains("recovery_action")) contract["selected_recovery_action"]=job.at("recovery_action");
       if (job.contains("execution_binding")) {
         contract["execution_binding"] = job.at("execution_binding");
         contract["execution_binding_hash"] = job.at("execution_binding_hash");

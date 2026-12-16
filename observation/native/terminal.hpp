@@ -11,8 +11,6 @@
 namespace harness::terminal {
 inline constexpr const char *bronze = "\033[38;2;185;130;77m";
 inline constexpr const char *bold = "\033[1m";
-inline constexpr const char *muted = "\033[90m";
-inline constexpr const char *red = "\033[31m";
 inline constexpr const char *reset = "\033[0m";
 inline bool interactive(FILE *stream = stdout) {
   const auto *term = std::getenv("TERM");
@@ -68,9 +66,12 @@ inline void line(std::string_view value, std::size_t indent = 2) {
 inline void field(std::string_view key, std::string_view value) {
   line(std::string(key) + "  " + std::string(value));
 }
+inline void success(std::string_view message) {
+  std::cout << "  " << styled("✓", bronze) << ' ' << safe(message) << '\n';
+}
 inline void error(std::string_view command, std::string_view message) {
   const bool enabled = color(stderr);
-  std::cerr << (enabled ? red : "") << "rearguard " << safe(command)
+  std::cerr << (enabled ? bronze : "") << "✗ ERROR  rearguard " << safe(command)
             << ": " << safe(message) << (enabled ? reset : "") << '\n';
 }
 } // namespace harness::terminal

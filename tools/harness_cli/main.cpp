@@ -66,14 +66,14 @@ class FlagParser {
             Spec* spec = find(arg);
             if (spec == nullptr) {
                 if (looks_like_flag(arg)) {
-                    std::fprintf(stderr, "error: unknown flag '%s'\n", arg.c_str());
+                    std::fprintf(stderr, "✗ error: unknown flag '%s'\n", arg.c_str());
                 } else {
-                    std::fprintf(stderr, "error: unexpected argument '%s'\n", arg.c_str());
+                    std::fprintf(stderr, "✗ error: unexpected argument '%s'\n", arg.c_str());
                 }
                 return false;
             }
             if (spec->seen) {
-                std::fprintf(stderr, "error: %s given more than once\n", spec->name.c_str());
+                std::fprintf(stderr, "✗ error: %s given more than once\n", spec->name.c_str());
                 return false;
             }
             if (spec->flag_out != nullptr) {
@@ -82,14 +82,14 @@ class FlagParser {
                 continue;
             }
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "error: %s requires a value\n", spec->name.c_str());
+                std::fprintf(stderr, "✗ error: %s requires a value\n", spec->name.c_str());
                 return false;
             }
             const std::string value = argv[++i];
             // `--profile --trace t.jsonl` is a missing value, not a profile
             // literally named "--trace".
             if (looks_like_flag(value)) {
-                std::fprintf(stderr, "error: %s requires a value, got flag '%s'\n",
+                std::fprintf(stderr, "✗ error: %s requires a value, got flag '%s'\n",
                              spec->name.c_str(), value.c_str());
                 return false;
             }
@@ -124,7 +124,7 @@ int cmd_validate(const std::string& profile_path, bool json) {
             std::printf("{\"path\":%s,\"valid\":false,\"parse_error\":%s,\"errors\":[]}\n",
                         json_string(profile_path).c_str(), json_string(loaded.error).c_str());
         } else {
-            std::fprintf(stderr, "error: failed to parse %s: %s\n", profile_path.c_str(),
+            std::fprintf(stderr, "✗ error: failed to parse %s: %s\n", profile_path.c_str(),
                          loaded.error.c_str());
         }
         return 1;
@@ -148,7 +148,7 @@ int cmd_validate(const std::string& profile_path, bool json) {
         return 0;
     }
     for (const auto& e : errors) {
-        std::printf("error[%s]: %s\n", e.code.c_str(), e.message.c_str());
+        std::printf("✗ error[%s]: %s\n", e.code.c_str(), e.message.c_str());
     }
     return 1;
 }
@@ -165,7 +165,7 @@ int cmd_show(const std::string& profile_path, bool json) {
             std::printf("{\"path\":%s,\"parse_error\":%s}\n", json_string(profile_path).c_str(),
                         json_string(loaded.error).c_str());
         } else {
-            std::fprintf(stderr, "error: failed to parse %s: %s\n", profile_path.c_str(),
+            std::fprintf(stderr, "✗ error: failed to parse %s: %s\n", profile_path.c_str(),
                          loaded.error.c_str());
         }
         return 1;
@@ -254,7 +254,7 @@ int cmd_hash_profile(const std::string& profile_path, bool json) {
             std::printf("{\"path\":%s,\"parse_error\":%s}\n", json_string(profile_path).c_str(),
                         json_string(loaded.error).c_str());
         } else {
-            std::fprintf(stderr, "error: failed to parse %s: %s\n", profile_path.c_str(),
+            std::fprintf(stderr, "✗ error: failed to parse %s: %s\n", profile_path.c_str(),
                          loaded.error.c_str());
         }
         return 1;
@@ -304,19 +304,19 @@ int cmd_replay(const std::string& profile_path, const std::string& trace_path,
                 const std::string& out_path, const std::string& critic_lib_dir, bool json) {
     auto loaded = harness::profile::load_from_yaml_file(profile_path);
     if (!loaded.profile.has_value()) {
-        std::fprintf(stderr, "error: failed to parse profile: %s\n", loaded.error.c_str());
+        std::fprintf(stderr, "✗ error: failed to parse profile: %s\n", loaded.error.c_str());
         return 1;
     }
     auto errors = harness::profile::validate(*loaded.profile);
     if (!errors.empty()) {
-        std::fprintf(stderr, "error: profile fails validation, refusing to replay:\n");
+        std::fprintf(stderr, "✗ error: profile fails validation, refusing to replay:\n");
         for (const auto& e : errors) std::fprintf(stderr, "  error[%s]: %s\n", e.code.c_str(), e.message.c_str());
         return 1;
     }
 
     auto trace = harness::replay::load_trace_file(trace_path);
     if (!trace.samples.has_value()) {
-        std::fprintf(stderr, "error: failed to load trace: %s\n", trace.error.c_str());
+        std::fprintf(stderr, "✗ error: failed to load trace: %s\n", trace.error.c_str());
         return 1;
     }
 
@@ -328,7 +328,7 @@ int cmd_replay(const std::string& profile_path, const std::string& trace_path,
 
     auto result = harness::replay::run_replay(*loaded.profile, *trace.samples, options);
     if (!result.ok) {
-        std::fprintf(stderr, "error: replay failed: %s\n", result.error.c_str());
+        std::fprintf(stderr, "✗ error: replay failed: %s\n", result.error.c_str());
         return 1;
     }
     if (json) {
@@ -373,7 +373,7 @@ int cmd_verify(const std::string& mcap_path, const std::string& expect_hash, boo
             std::printf("{\"path\":%s,\"ok\":false,\"error\":\"bad magic\"}\n",
                         json_string(mcap_path).c_str());
         } else {
-            std::fprintf(stderr, "error: %s is not a valid MCAP file (bad magic)\n",
+            std::fprintf(stderr, "✗ error: %s is not a valid MCAP file (bad magic)\n",
                          mcap_path.c_str());
         }
         return 1;
@@ -407,7 +407,7 @@ int cmd_verify(const std::string& mcap_path, const std::string& expect_hash, boo
             if (!header.ParseFromString(m.data)) {
                 if (!json) {
                     std::fprintf(stderr,
-                                 "error: header record is not a decodable EpisodeHeader\n");
+                                 "✗ error: header record is not a decodable EpisodeHeader\n");
                 }
                 undecodable++;
                 continue;
@@ -421,7 +421,7 @@ int cmd_verify(const std::string& mcap_path, const std::string& expect_hash, boo
             harness::v1::EnforcementEvent event;
             if (!event.ParseFromString(m.data)) {
                 if (!json) {
-                    std::fprintf(stderr, "error: event record seq~%u is not a decodable "
+                    std::fprintf(stderr, "✗ error: event record seq~%u is not a decodable "
                                          "EnforcementEvent\n", m.sequence);
                 }
                 undecodable++;
@@ -655,7 +655,7 @@ int cmd_diff(const std::string& path_a, const std::string& path_b, bool json) {
         if (json) {
             std::printf("{\"ok\":false,\"error\":%s}\n", json_string(err).c_str());
         } else {
-            std::fprintf(stderr, "error: %s\n", err.c_str());
+            std::fprintf(stderr, "✗ error: %s\n", err.c_str());
         }
         return 1;
     }
@@ -751,7 +751,7 @@ void print_usage() {
 // `validate a.yaml b.yaml` is refused instead of quietly ignoring b.yaml.
 bool expect_exact_args(int argc, int wanted, const char* command) {
     if (argc - 2 == wanted) return true;
-    std::fprintf(stderr, "error: %s takes exactly %d argument(s), got %d\n", command, wanted,
+    std::fprintf(stderr, "✗ error: %s takes exactly %d argument(s), got %d\n", command, wanted,
                  argc - 2);
     return false;
 }
@@ -839,7 +839,7 @@ int run_main(int argc, char** argv) {
                 throw std::invalid_argument("range");
         } catch (const std::exception&) {
             std::fprintf(stderr,
-                         "error: scan settle must be 0..10000 ms and parallelism 1..32\n");
+                         "✗ error: scan settle must be 0..10000 ms and parallelism 1..32\n");
             return 1;
         }
         return harness::cli::run_connect(opts);
@@ -847,7 +847,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "validate") {
         if (argc < 3 || looks_like_flag(argv[2])) {
-            std::fprintf(stderr, "error: validate requires a <profile.yaml> path\n");
+            std::fprintf(stderr, "✗ error: validate requires a <profile.yaml> path\n");
             print_usage();
             return 1;
         }
@@ -863,7 +863,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "show") {
         if (argc < 3 || looks_like_flag(argv[2])) {
-            std::fprintf(stderr, "error: show requires a <profile.yaml> path\n");
+            std::fprintf(stderr, "✗ error: show requires a <profile.yaml> path\n");
             print_usage();
             return 1;
         }
@@ -879,7 +879,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "verify") {
         if (argc < 3 || looks_like_flag(argv[2])) {
-            std::fprintf(stderr, "error: verify requires an <episode.mcap> path\n");
+            std::fprintf(stderr, "✗ error: verify requires an <episode.mcap> path\n");
             print_usage();
             return 1;
         }
@@ -897,7 +897,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "hash") {
         if (argc < 3) {
-            std::fprintf(stderr, "error: hash requires <profile.yaml> or --joints <j0,j1,j2>\n");
+            std::fprintf(stderr, "✗ error: hash requires <profile.yaml> or --joints <j0,j1,j2>\n");
             print_usage();
             return 1;
         }
@@ -914,7 +914,7 @@ int run_main(int argc, char** argv) {
             return cmd_hash_joints(split_commas(joints), json);
         }
         if (looks_like_flag(argv[2])) {
-            std::fprintf(stderr, "error: hash requires <profile.yaml> or --joints <j0,j1,j2>\n");
+            std::fprintf(stderr, "✗ error: hash requires <profile.yaml> or --joints <j0,j1,j2>\n");
             print_usage();
             return 1;
         }
@@ -929,7 +929,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "diff") {
         if (argc < 4 || looks_like_flag(argv[2]) || looks_like_flag(argv[3])) {
-            std::fprintf(stderr, "error: diff requires two <episode.mcap> paths\n");
+            std::fprintf(stderr, "✗ error: diff requires two <episode.mcap> paths\n");
             print_usage();
             return 1;
         }
@@ -961,12 +961,12 @@ int run_main(int argc, char** argv) {
             return 1;
         }
         if (profile_path.empty()) {
-            std::fprintf(stderr, "error: replay requires --profile\n");
+            std::fprintf(stderr, "✗ error: replay requires --profile\n");
             print_usage();
             return 1;
         }
         if (trace_path.empty()) {
-            std::fprintf(stderr, "error: replay requires --trace\n");
+            std::fprintf(stderr, "✗ error: replay requires --trace\n");
             print_usage();
             return 1;
         }
@@ -1029,7 +1029,7 @@ int run_main(int argc, char** argv) {
         return harness::cli::run_purge(opts);
     }
 
-    std::fprintf(stderr, "error: unknown command '%s'\n", cmd.c_str());
+    std::fprintf(stderr, "✗ error: unknown command '%s'\n", cmd.c_str());
     if (cmd == "conect") {
         std::fprintf(stderr, "hint: did you mean 'rearguard connect'?\n");
     }

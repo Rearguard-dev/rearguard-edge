@@ -32,9 +32,9 @@ void print_event(const Json &event, bool json) {
     std::cout << event.dump() << '\n';
     return;
   }
-  std::cout << harness::terminal::styled(timestamp(event.value("wall_ns", 0LL)), harness::terminal::muted) << ' '
-            << harness::terminal::styled(event.value("status", "failure") == "success" ? "SUCCESS" : "FAILURE",
-                event.value("status", "failure") == "success" ? harness::terminal::bronze : harness::terminal::red)
+  std::cout << harness::terminal::styled(timestamp(event.value("wall_ns", 0LL)), harness::terminal::bronze) << ' '
+            << harness::terminal::styled(event.value("status", "failure") == "success" ? "✓ SUCCESS" : "✗ FAILURE",
+                harness::terminal::bronze)
             << ' ' << harness::terminal::safe(event.value("component", "harness")) << '.'
             << harness::terminal::safe(event.value("action", "unknown"));
   const auto &detail = event.value("detail", Json::object());

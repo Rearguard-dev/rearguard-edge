@@ -380,6 +380,7 @@ class Observer {
   std::unique_ptr<ProfileCritic> profile_critic_;
   std::unique_ptr<CriticAdapter> learned_critic_;
   bool physical_critic_=false;
+  Json physical_definitions_=Json::object();
   Ns physical_status_written_=-1;
   Ns coverage_started_monotonic_=0, coverage_started_wall_=0;
   Json learned_context_;
@@ -530,6 +531,15 @@ class Observer {
     canonical_detection["after_s"] = 5.0;
     const auto profile = store_->snapshot_shared();
     const auto id = detection.value("proposition_id", detection.value("evidence_class", ""));
+    require(!profile->contains("profile_configuration") || profile->at("propositions").contains(id),
+            "proposition was removed from the selected profile");
+    if (physical_critic_ && profile->contains("profile_configuration")) {
+      const auto &proposition=profile->at("propositions").at(id);
+      const auto definition=physical_definitions_.value(id,Json::object());
+      require(definition.value("definition",std::string{})==proposition.at("description").get<std::string>() &&
+        definition.value("context",std::string{})==proposition.at("configuration").value("context",std::string{}),
+        "published model definition differs from the selected proposition");
+    }
     canonical_detection["execution_mode"] = profile->value("proposition_modes", Json::object()).value(id, profile->contains("proposition_modes") ? "shadow" : "online");
     const auto capture_context = freeze_capture_context(*profile);
     auto &w = evidence_.capture(10.0, 5.0, detection.at("evidence_class"));
@@ -792,6 +802,8 @@ public:
       const auto &profile=*profile_snapshot;
       require(selection.at("profile_id")==profile.at("profile_id") && selection.at("binding_hash")==digest(config_),"physical model selection changed profile binding");
       learned_critic_=make_physical_critic(options_.path("--physical-critic-bundle"),config_,selection);
+      for (const auto &definition : selection.at("metadata").at("propositions"))
+        physical_definitions_[definition.at("id").get<std::string>()]=definition;
       learned_context_=profile.at("critic_context");physical_critic_=true;inference_=learned_critic_.get();
     } else if (options_.values.contains("--critic-bundle")) {
       require(store_ != nullptr, "learned shadow critic requires --store for setup identity");
