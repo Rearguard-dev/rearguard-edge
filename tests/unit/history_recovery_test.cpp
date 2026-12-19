@@ -44,6 +44,30 @@ int main() {
     rejects([&] { h.trajectory(Json::array({.18,-.18}),false,.25,.25,30); });
     fill(h);auto bad=state(6050000000LL,.18);bad["arm_positions"][0]=std::numeric_limits<double>::quiet_NaN();
     h.observe(bad,1,6050000000LL);check(!h.ready(1,6050000000LL));
+    // A faster observed approach can be replayed at lower recovery limits;
+    // the continuity threshold never increases output velocity/acceleration.
+    RecoveryMotionHistory slower;auto limited=arm();limited["velocity"]={.1,.1};limited["acceleration"]={.2,.2};
+    slower.configure(limited,1,.25,10);
+    for (Ns i=0;i<=30;++i) slower.observe(state(i*50000000LL,static_cast<double>(i)*.015),1,i*50000000LL);
+    check(slower.freeze(1,1500000000LL));
+    const auto retimed=slower.trajectory(Json::array({.45,-.45}),false,1,1,30);
+    check(retimed.at("points").back().at("time_s").get<double>()>1);
+    for (const auto &point:retimed.at("points")) {
+      for (const auto &v:point.at("velocities")) check(std::abs(v.get<double>())<=.100001);
+      for (const auto &a:point.at("accelerations")) check(std::abs(a.get<double>())<=.200001);
+    }
+    // A stationary pause must not erase the earlier approach. The selected
+    // checkpoint and every intermediate point stay inside the trigger envelope.
+    RecoveryMotionHistory recent;recent.configure(arm(),5,.25,10);
+    for (Ns i=0;i<=120;++i) recent.observe(state(i*50000000LL,std::min(.9,static_cast<double>(i)*.01)),1,i*50000000LL);
+    check(recent.freeze(1,6000000000LL,.25));
+    const auto bounded=recent.trajectory(Json::array({.9,-.9}),false,.25,.25,30);
+    check(bounded.at("points").back().at("positions")[0].get<double>()<.8);
+    for(const auto &point:bounded.at("points"))
+      check(std::abs(point.at("positions")[0].get<double>()-.9)<=.250001);
+    RecoveryMotionHistory stationary;stationary.configure(arm(),5,.25,10);
+    for(Ns i=0;i<=120;++i) stationary.observe(state(i*50000000LL,0),1,i*50000000LL);
+    check(!stationary.freeze(1,6000000000LL,.25));
     std::cout<<"automatic history targets, timing, limits, anchor and rejection checks passed\n";
     return 0;
   } catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }

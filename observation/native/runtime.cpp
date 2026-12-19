@@ -1,5 +1,6 @@
 #include "runtime.hpp"
 #include "execution_binding.hpp"
+#include "recovery_routes.hpp"
 #include <cmath>
 #include <algorithm>
 namespace harness::observation {
@@ -9,7 +10,7 @@ Json installed_recovery_routes(const Json &snapshot) {
   const auto installed = snapshot.value("installed_deployment", Json(nullptr));
   if (!installed.is_null()) {
     const auto &deployment = snapshot.at("deployments").at(installed.get<std::string>());
-    const auto id = snapshot.at("failures").at(deployment.at("failure_id").get<std::string>()).value("proposition_id", "");
+    const auto id = recovery_proposition(snapshot,deployment);
     result[id] = installed;
   }
   return result;
@@ -19,7 +20,7 @@ Json activation_key(const Json &snapshot, bool critic_ready, bool controller_rea
   const auto installed = snapshot.at("installed_deployment");
   if (installed.is_null()) return nullptr;
   const auto &deployment = snapshot.at("deployments").at(installed.get<std::string>());
-  const auto id = snapshot.at("failures").at(deployment.at("failure_id").get<std::string>()).value("proposition_id", "");
+  const auto id = recovery_proposition(snapshot,deployment);
   const auto proposition = snapshot.value("propositions", Json::object()).value(id, Json::object());
   return Json::array({installed, snapshot.value("proposition_modes", Json::object()).value(id, "legacy"),
                      proposition.value("recovery", Json(nullptr)), critic_ready, controller_ready});
@@ -32,16 +33,15 @@ void Runtime::validate_authorization(const Json &s) const {
           "installed deployment changed; explicit reactivation required");
   const auto &d = s.at("deployments").at(deployment_id_.get<std::string>());
   const auto &b = s.at("bundles").at(d.at("bundle_id").get<std::string>());
-  const auto &f = s.at("failures").at(d.at("failure_id").get<std::string>());
-  require(!proposition_id_.empty() && f.value("proposition_id", "") == proposition_id_,
-          "accepted failure proposition required");
+  require(!proposition_id_.empty() && recovery_proposition(s,d)==proposition_id_,
+          "configured or accepted failure proposition required");
+  validate_recovery_source(s,d,b);
   const auto &p = s.at("propositions").at(proposition_id_);
   const auto &link = p.at("recovery");
   require(link.is_object() && link.at("bundle_id") == b.at("id") &&
               link.at("content_hash") == b.at("content_hash"),
           "proposition requires an attached approved recovery");
-  require(b.at("status") == "approved" && b.at("failure_id") == d.at("failure_id") &&
-              b.at("guidance_revision") == f.at("guidance_revision") &&
+  require(b.at("status") == "approved" &&
               b.at("content_hash") == deployment_content_hash_ &&
               d.at("content_hash") == deployment_content_hash_ &&
               digest(b.at("content")) == deployment_content_hash_ &&
@@ -66,10 +66,9 @@ Json Runtime::activate() {
   const auto &b = s["bundles"].at(d["bundle_id"].get<std::string>());
   require(b["status"] == "approved", "deployment not approved");
   deployment_id_ = d.at("id");
-  failure_id_ = d.at("failure_id");
+  failure_id_ = d.value("failure_id",Json(nullptr));
   deployment_content_hash_ = d.at("content_hash").get<std::string>();
-  proposition_id_ = s.at("failures").at(failure_id_.get<std::string>())
-                        .value("proposition_id", "");
+  proposition_id_ = recovery_proposition(s,d);
   validate_authorization(s);
   const auto &content = b["content"];
   bool activated = false;
@@ -107,7 +106,7 @@ Json Runtime::activate() {
   exit_gate_.reset();
   controller_completed_ = false;
   deployment_id_ = d["id"];
-  failure_id_ = d["failure_id"];
+  failure_id_ = d.value("failure_id",Json(nullptr));
   deployment_content_hash_ = d.value("content_hash", "");
   enforcement_event_id_.clear();
   enforcement_started_wall_ns_ = 0;
@@ -433,9 +432,8 @@ void ProfileRuntime::reconcile() {
     const auto proposition = s.at("propositions").value(id, Json::object());
     const auto &d = s.at("deployments").at(deployment.get<std::string>());
     const auto &bundle = s.at("bundles").at(d.at("bundle_id").get<std::string>());
-    const auto &failure = s.at("failures").at(d.at("failure_id").get<std::string>());
     identities[id] = Json::array({deployment, modes.value(id, s.contains("proposition_modes") ? "shadow" : "online"),
-      proposition.value("recovery", Json(nullptr)), bundle.at("status"), failure.at("guidance_revision"), critic_.ready()});
+      proposition.value("recovery", Json(nullptr)), bundle.at("status"), recovery_source_revision(s,d), critic_.ready()});
   }
   if (identities == configured_ && (errors_.empty() || monotonic_ns() < retry_after_ns_)) return;
   // Never replace an executor while it owns commands or retains a fallback hold.

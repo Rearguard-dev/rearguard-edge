@@ -2,6 +2,12 @@
 import json
 import time
 import unittest
+import os
+import sys
+import tempfile
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import rclpy
@@ -17,6 +23,7 @@ from retry_so101_hardware.follower_node import FollowerNode
 from retry_so101_hardware.installed_recovery import EnforcementLease, LEASE_TOPIC
 from retry_so101_hardware.recovery_authority import SerialRecoveryAuthority
 from retry_so101_hardware.units import JOINT_ORDER, radians_to_lerobot
+from retry_so101_hardware.execution_binding import digest
 
 
 class FakeSerialDriver(FollowerNode):
@@ -58,6 +65,75 @@ class FakeSerialDriver(FollowerNode):
 
 
 class AuthorityRosTest(unittest.TestCase):
+    def test_real_driver_configuration_bootstraps_disarmed_without_an_approved_route(self):
+        modules={}
+        for name in ['lerobot','lerobot.robots','lerobot.robots.so_follower',
+                     'lerobot.robots.so_follower.config_so_follower','lerobot.robots.so_follower.so_follower']:
+            module=ModuleType(name);module.__path__=[];modules[name]=module
+        sent=[]
+        class Robot:
+            is_calibrated=True
+            def __init__(self,config):
+                self.config=config;self.is_connected=False
+                self.bus=SimpleNamespace(calibration={name:SimpleNamespace(id=i+1,drive_mode=0,
+                    homing_offset=0,range_min=0,range_max=4095) for i,name in enumerate(JOINT_ORDER)})
+            def connect(self,calibrate=False):self.is_connected=True
+            def disconnect(self):self.is_connected=False
+            def get_observation(self):return radians_to_lerobot([0.]*6)
+            def send_action(self,value):sent.append(value);return value
+        modules['lerobot.robots.so_follower.config_so_follower'].SO101FollowerConfig=lambda **v:SimpleNamespace(**v)
+        modules['lerobot.robots.so_follower.so_follower'].SO101Follower=Robot
+        with tempfile.TemporaryDirectory() as directory,patch.dict(sys.modules,modules),patch.dict(os.environ,
+            {'XDG_STATE_HOME':str(Path(directory)/'state'),'XDG_CONFIG_HOME':str(Path(directory)/'config'),'XDG_DATA_HOME':str(Path(directory)/'data')}):
+            binding={'robot':'so101','clock':'ros_system','joint_order':list(JOINT_ORDER),'command_interface':'position',
+                'topics':[{'name':'/joint_states','role':'joint_state','type':'sensor_msgs/msg/JointState'}]}
+            receipt={'schema_version':1,'kind':'recovery_installation','profile_id':'test-bootstrap',
+                'binding':binding,'binding_hash':digest(binding),'status':'blocked','deployments':{},
+                'domain_id':int(os.environ.get('ROS_DOMAIN_ID','0')),'updated_wall_ns':time.time_ns(),
+                'blockers':['workspace is not registered']}
+            state=Path(directory)/'state/rearguard/service';state.mkdir(parents=True)
+            (state/'recovery-installation.json').write_text(json.dumps(receipt))
+            rclpy.init(args=['--ros-args','-p','port:=fake','-p','healthy_reads_before_arm:=1'])
+            driver=FollowerNode();executor=SingleThreadedExecutor();executor.add_node(driver)
+            observer=Node('test_bounded_bootstrap_observer');executor.add_node(observer)
+            try:
+                deadline=time.monotonic()+.2
+                while time.monotonic()<deadline:executor.spin_once(timeout_sec=.01)
+                self.assertIsNotNone(driver.recovery_authority)
+                self.assertIsNotNone(driver.recovery_action_server)
+                self.assertTrue(driver._controller_ready())
+                report=driver._list_controllers(None,SimpleNamespace())
+                self.assertEqual([x.name for x in report.controller if x.state=='active'],['rearguard_so101_nominal'])
+                self.assertFalse(driver._set_enabled(SimpleNamespace(data=True),SimpleNamespace()).success)
+                self.assertEqual(sent,[])
+                provision=json.loads((state/'control-provisioning.json').read_text())
+                self.assertTrue(provision['ready_for_routes'])
+                self.assertFalse(provision['blockers'])
+                self.assertEqual(provision['installation_kind'],'bounded_measured')
+                self.assertIsNotNone(driver.workcell_provider)
+                received=[]
+                observer.create_subscription(String,'/rearguard/so101/state',lambda m:received.append(json.loads(m.data)),4)
+                requests=observer.create_publisher(String,'/rearguard/so101/request',8)
+                deadline=time.monotonic()+3;next_context=0
+                while time.monotonic()<deadline and not received:
+                    if time.monotonic()>=next_context:
+                        next_context=time.monotonic()+.2
+                        requests.publish(String(data=json.dumps({'schema_version':1,'kind':'observation_context',
+                        'provider_id':'rearguard_so101_workcell','binding_hash':digest(binding),
+                        'execution_binding_hash':driver.recovery_snapshot['execution_binding_hash'],
+                        'epoch':1,'t_ns':observer.get_clock().now().nanoseconds})))
+                    executor.spin_once(timeout_sec=.01)
+                self.assertTrue(received,'installed bounded provider must produce readiness without any planner; '+
+                    repr({'epoch':driver.workcell_provider.core.epoch,'measured':driver.workcell_provider.core.measured,
+                          'healthy':driver.healthy,'context_at':driver.workcell_provider.core.context_at}))
+                self.assertTrue(received[-1]['predicates']['physical_ready']['satisfied'])
+                self.assertFalse(received[-1]['workspace_collision_checked'])
+                self.assertFalse(received[-1]['disengaged'])
+                self.assertFalse(received[-1]['payload_modelled'])
+                self.assertEqual(sent,[],'readiness publication cannot arm or send motor targets')
+            finally:
+                executor.shutdown();observer.destroy_node();driver.destroy_node();rclpy.shutdown()
+
     def test_controller_takeover_verified_release_and_observer_loss(self):
         rclpy.init()
         binding={'clock':'ros_system','joint_order':list(JOINT_ORDER),'command_interface':'position',
@@ -77,7 +153,7 @@ class AuthorityRosTest(unittest.TestCase):
         commands=node.create_publisher(Float64MultiArray,gate.command_topic,10)
         leases=node.create_publisher(String,LEASE_TOPIC,1)
         switch=node.create_client(SwitchController,'/rearguard_test_manager/switch_controller')
-        send_leases=True
+        send_leases=False
         def beat():
             if send_leases:
                 leases.publish(String(data=json.dumps({'schema_version':1,'kind':'enforcement_lease',
@@ -107,6 +183,17 @@ class AuthorityRosTest(unittest.TestCase):
             requests.publish(String(data=json.dumps(message)));gate.handle(message);spin(.05)
         try:
             spin(.3)
+            listing=node.create_client(ListControllers,'/rearguard_test_manager/list_controllers')
+            future=listing.call_async(ListControllers.Request())
+            deadline=time.monotonic()+3
+            while not future.done() and time.monotonic()<deadline:executor.spin_once(timeout_sec=.01)
+            self.assertTrue(future.done())
+            self.assertEqual([x.name for x in future.result().controller if x.state=='active'],
+                [driver.recovery_authority.nominal],'disarmed interface reservation must permit controller preparation')
+            self.assertEqual(driver.sent,[],'disarmed preparation must not write a motor target')
+            self.assertFalse(driver._set_enabled(SimpleNamespace(data=True),SimpleNamespace()).success,
+                'interface reservation is not arming authorization')
+            send_leases=True;spin(.15)
             self.assertTrue(driver._set_enabled(SimpleNamespace(data=True),SimpleNamespace()).success)
             publish([.01]*6);spin(.1)
             self.assertGreater(driver.commands_applied,0)

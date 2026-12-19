@@ -20,7 +20,7 @@ def install_so101(hardware, prefix, check=False):
     if not site.is_relative_to(hardware / '.venv') or not site.is_dir():
         raise RuntimeError('SO101 interpreter does not use its own virtualenv')
     pth = site / 'rearguard_so101.pth'
-    contents = f'import sys; sys.path.insert(0, {str(target)!r})\n'
+    contents = f'import sys; sys.path.insert(0, {str(prefix / "share/harness/python")!r}); sys.path.insert(0, {str(target)!r})\n'
     if check:
         if not pth.is_file() or pth.read_text() != contents:
             raise RuntimeError('SO101 integration needs installation')
@@ -32,17 +32,17 @@ def install_so101(hardware, prefix, check=False):
         temporary.replace(pth)
     subprocess.run([str(python), '-P', '-c',
         'import importlib.util, pathlib; '
-        'import rclpy, numpy, rosidl_runtime_py; '
+        'import rclpy, numpy, rosidl_runtime_py, yaml, rearguard_robot_descriptions; '
         'from controller_manager_msgs.srv import ListControllers, SwitchController; '
         'from moveit_msgs.srv import GetPlanningScene, GetStateValidity; '
         'from control_msgs.action import FollowJointTrajectory; '
-        'from retry_so101_hardware import installed_recovery, workcell_provider; '
+        'from retry_so101_hardware import installed_recovery, workcell_provider, provisioning; '
         f'assert pathlib.Path(installed_recovery.__file__).resolve().parent == pathlib.Path({str(target / "retry_so101_hardware")!r}).resolve(), "driver override did not resolve to the installed release"'],
         check=True,text=True,capture_output=True,timeout=15)
     return {'status': 'installed', 'hardware': str(hardware),
             'python': str(python), 'restart_required': True,
-            'driver_version': '0.3.0', 'hardware_armed': False,
-            'recovery_binding': 'automatic_from_approved_profile',
+            'driver_version': '0.4.0', 'hardware_armed': False,
+            'recovery_binding': 'automatic_disarmed_provisioning_and_qualified_profile',
             'enforcement_watchdog': 'native_ros_observer_lease'}
 
 
@@ -65,7 +65,7 @@ def uninstall_so101(hardware, prefix):
     if not site.is_relative_to(hardware / '.venv'):
         raise RuntimeError('Refusing to remove integration outside the hardware virtualenv')
     pth = site / 'rearguard_so101.pth'
-    expected = f'import sys; sys.path.insert(0, {str(target)!r})\n'
+    expected = f'import sys; sys.path.insert(0, {str(prefix / "share/harness/python")!r}); sys.path.insert(0, {str(target)!r})\n'
     if pth.is_file() and pth.read_text() == expected:
         pth.unlink()
 
@@ -92,6 +92,8 @@ def main():
                      'retry_so101_hardware/workcell_provider.py',
                      'retry_so101_hardware/workcell_state.py',
                      'retry_so101_hardware/planning_runtime.py',
+                     'retry_so101_hardware/provisioning.py',
+                     'retry_so101_hardware/bounded_workcell.py',
                      'managed-runtime.json',
                      'recovery_client.py']:
         if not (target / relative).is_file():

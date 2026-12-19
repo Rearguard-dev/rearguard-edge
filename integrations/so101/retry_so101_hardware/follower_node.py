@@ -4,6 +4,7 @@ import math
 import json
 import hashlib
 import time
+import os
 from pathlib import Path
 
 import rclpy
@@ -15,7 +16,7 @@ from std_srvs.srv import SetBool, Trigger
 
 from .units import JOINT_ORDER, lerobot_to_radians, radians_to_lerobot
 from .recovery_authority import SerialRecoveryAuthority, protocol_json
-from .installed_recovery import installed_snapshot, verify_calibration, EnforcementLease, LEASE_TOPIC
+from .installed_recovery import installed_snapshot, verify_calibration, EnforcementLease, LEASE_TOPIC, installation_path
 
 
 class FollowerNode(Node):
@@ -45,20 +46,11 @@ class FollowerNode(Node):
         self.workcell_provider = None
         self.action_observation_pub = None
         source_hash = hashlib.sha256()
-        for name in ('follower_node.py','recovery_authority.py','execution_binding.py','recovery_trajectory.py','recovery_action_server.py','units.py','installed_recovery.py','workcell_provider.py','workcell_state.py','planning_runtime.py'):
+        for name in ('follower_node.py','recovery_authority.py','execution_binding.py','recovery_trajectory.py','recovery_action_server.py','units.py','installed_recovery.py','workcell_provider.py','workcell_state.py','planning_runtime.py','provisioning.py','bounded_workcell.py'):
             source_hash.update(name.encode());source_hash.update(Path(__file__).with_name(name).read_bytes())
         self.driver_source_hash = source_hash.hexdigest()
         recovery_path = self.get_parameter('recovery_binding_path').value
         recovery_snapshot = self._load_recovery_snapshot(recovery_path)
-        if recovery_snapshot is not None:
-            from controller_manager_msgs.msg import ControllerState
-            from controller_manager_msgs.srv import ListControllers, SwitchController
-            self.controller_state_type = ControllerState
-            self.list_controllers_type, self.switch_controller_type = ListControllers, SwitchController
-            self.recovery_authority = SerialRecoveryAuthority(recovery_snapshot,
-                float(self.get_parameter('command_timeout').value))
-            if 'managed_installation' in recovery_snapshot:
-                self.enforcement_lease = EnforcementLease(recovery_snapshot)
 
         port = self.get_parameter("port").value
         if not port:
@@ -96,14 +88,35 @@ class FollowerNode(Node):
             raise RuntimeError(
                 f"no valid calibration for follower id {config.id!r}; run 03_calibrate.sh follower"
             )
+        calibration = {name:{field:getattr(self.robot.bus.calibration[name],field)
+            for field in ('id','drive_mode','homing_offset','range_min','range_max')} for name in JOINT_ORDER}
+        self.recovery_calibration = calibration
+        if recovery_snapshot is None:
+            try:
+                receipt = json.loads(installation_path().read_text())
+                if receipt.get('domain_id') != int(os.environ.get('ROS_DOMAIN_ID','0')):
+                    raise ValueError('bootstrap ROS domain differs')
+                if not 0 <= time.time_ns()-receipt['updated_wall_ns'] <= 10_000_000_000:
+                    raise ValueError('bootstrap profile receipt is stale')
+                from .provisioning import provision, publish_provisioning
+                prepared = provision(receipt,calibration)
+                publish_provisioning(prepared)
+                recovery_snapshot = prepared['snapshot']
+            except (OSError,ValueError,KeyError,TypeError) as error:
+                self.get_logger().warning('recovery bootstrap pending: '+str(error))
         if recovery_snapshot is not None:
-            calibration = {name:{field:getattr(self.robot.bus.calibration[name],field)
-                for field in ('id','drive_mode','homing_offset','range_min','range_max')} for name in JOINT_ORDER}
             try:
                 verify_calibration(recovery_snapshot,calibration)
             except Exception:
                 self.robot.disconnect()
                 raise
+            from controller_manager_msgs.msg import ControllerState
+            from controller_manager_msgs.srv import ListControllers, SwitchController
+            self.controller_state_type = ControllerState
+            self.list_controllers_type, self.switch_controller_type = ListControllers, SwitchController
+            self.recovery_authority = SerialRecoveryAuthority(recovery_snapshot,float(self.get_parameter('command_timeout').value))
+            self.enforcement_lease = EnforcementLease(recovery_snapshot)
+        self.recovery_snapshot = recovery_snapshot
 
         self.armed = False
         self.healthy = False
@@ -159,13 +172,19 @@ class FollowerNode(Node):
                 self.create_subscription(String,LEASE_TOPIC,self._on_enforcement_lease,1)
             from .execution_binding import resolve_execution_binding
             if 'workcell' in resolve_execution_binding(recovery_snapshot)['recovery_environment']:
-                from .workcell_provider import WorkcellProvider
-                self.workcell_provider = WorkcellProvider(self,recovery_snapshot)
+                config=resolve_execution_binding(recovery_snapshot)['recovery_environment']['workcell']
+                if config.get('facts_mode')=='bounded_measured':
+                    from .bounded_workcell import BoundedWorkcellProvider
+                    self.workcell_provider=BoundedWorkcellProvider(self,recovery_snapshot)
+                else:
+                    from .workcell_provider import WorkcellProvider
+                    self.workcell_provider=WorkcellProvider(self,recovery_snapshot)
             self.get_logger().warning('serial recovery arbitration and bounded arm trajectories enabled; workcell readiness remains separately measured')
         self.create_service(SetBool, "/so101/enable", self._set_enabled)
         self.create_service(Trigger, "/so101/diagnostics", self._diagnostics)
         rate = float(self.get_parameter("publish_rate").value)
         self.create_timer(1.0 / rate, self._tick)
+        self.create_timer(2.0,self._refresh_recovery_installation)
         self._publish_armed()
         self._publish_health()
         self.get_logger().warning(
@@ -276,6 +295,35 @@ class FollowerNode(Node):
                 0 <= time.monotonic() - self.last_state_at <= self.command_timeout and
                 self.recovery_authority.valid(self.last_state))
 
+    def _controller_ready(self):
+        # Reserving the sole command interface while disarmed is distinct from
+        # permitting motor output. This breaks prepare/lease/arm circularity.
+        return (self.healthy and self.last_state is not None and
+                0 <= time.monotonic()-self.last_state_at <= self.command_timeout and
+                self.recovery_authority.valid(self.last_state))
+
+    def _refresh_recovery_installation(self):
+        authority = self.recovery_authority
+        if authority is None:
+            return
+        try:
+            receipt=json.loads(installation_path().read_text())
+            from .provisioning import provision,publish_provisioning
+            prepared=provision(receipt,self.recovery_calibration)
+            publish_provisioning(prepared)
+            if self.armed or authority.active != authority.nominal or authority.latched:
+                return  # publish changed configuration; never replace live controllers
+            snapshot=installed_snapshot(require_online=True)
+            verify_calibration(snapshot,self.recovery_calibration)
+            if snapshot['execution_binding_hash'] != self.recovery_snapshot['execution_binding_hash']:
+                raise ValueError('workcell topology changed; restart the disarmed robot stack to load it')
+            if snapshot['managed_installation'] != self.recovery_snapshot['managed_installation']:
+                self.enforcement_lease=EnforcementLease(snapshot)
+                self.recovery_snapshot=snapshot
+            self.recovery_setup_error=None
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError) as error:
+            self.recovery_setup_error=str(error)
+
     def _on_enforcement_lease(self, msg):
         value = protocol_json(msg.data)
         if value is not None:
@@ -323,7 +371,7 @@ class FollowerNode(Node):
 
     def _list_controllers(self, request, response):
         authority = self.recovery_authority
-        ready = self._authority_ready()
+        ready = self._controller_ready()
         response.controller = []
         for name in authority.controllers:
             owned = ready and name == authority.active
@@ -425,7 +473,7 @@ class FollowerNode(Node):
         ready = self._authority_ready()
         report = {
             'schema_version': 1, 'kind': 'so101_serial_authority_status',
-            'driver_version': '0.3.0', 'driver_source_hash': self.driver_source_hash,
+            'driver_version': '0.4.0', 'driver_source_hash': self.driver_source_hash,
             'binding_hash': authority.binding_hash,
             **({'execution_binding_hash':authority.execution_hash} if authority.execution_hash is not None else {}),
             't_ns': self.get_clock().now().nanoseconds,

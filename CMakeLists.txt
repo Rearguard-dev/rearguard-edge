@@ -444,11 +444,11 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME harness_so101_workcell_ros_tests COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/workcell_provider_ros_test.py)
     set_tests_properties(harness_so101_workcell_ros_tests PROPERTIES TIMEOUT 20
-      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=106;ROS_LOCALHOST_ONLY=1")
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations:${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=106;ROS_LOCALHOST_ONLY=1")
     add_test(NAME harness_so101_authority_ros_tests COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/so101_authority_ros_test.py)
     set_tests_properties(harness_so101_authority_ros_tests PROPERTIES TIMEOUT 25
-      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=107;ROS_LOCALHOST_ONLY=1")
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/integrations:${CMAKE_CURRENT_SOURCE_DIR}/integrations/so101:$ENV{PYTHONPATH};ROS_DOMAIN_ID=107;ROS_LOCALHOST_ONLY=1")
     add_executable(harness_ros_library_recovery_tests tests/unit/ros_library_recovery_test.cpp)
     target_link_libraries(harness_ros_library_recovery_tests PRIVATE harness_observation harness_flags)
     add_test(NAME harness_ros_library_recovery_tests COMMAND harness_ros_library_recovery_tests)
@@ -596,3 +596,8 @@ if(HARNESS_BUILD_TESTS)
   endif()
   add_test(NAME harness_abi_consumer COMMAND harness_abi_consumer)
 endif()
+
+# Immutable embodiment descriptions and generic profile-selected cache loader.
+install(DIRECTORY robot_descriptions/ DESTINATION share/harness/robot-descriptions)
+install(DIRECTORY integrations/rearguard_robot_descriptions DESTINATION share/harness/python
+  PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)

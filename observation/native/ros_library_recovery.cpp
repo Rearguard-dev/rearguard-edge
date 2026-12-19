@@ -203,7 +203,7 @@ public:
 std::map<std::string, std::string> installed_recovery_implementations(const fs::path &executable) {
   const auto hash = file_hash(executable);
   std::map<std::string, std::string> result;
-  for (const auto *capability : {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1", "measured_history_retreat_v1", "measured_history_realign_v1"})
+  for (const auto *capability : {"pause_condition_v1", "operator_halt_v1", "moveit_joint_checkpoint_v1", "nav2_pose_checkpoint_v1", "gripper_gap_v1", "qualified_contact_exit_v1", "measured_history_retreat_v1", "measured_history_realign_v1", "bounded_history_retreat_v1", "bounded_history_realign_v1"})
     result[capability] = digest(Json{{"schema_version", 1}, {"capability", capability}, {"executable_sha256", hash}});
   return result;
 }

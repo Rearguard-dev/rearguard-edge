@@ -23,6 +23,8 @@ class IntegrationTests(unittest.TestCase):
             venv.EnvBuilder(with_pip=False,symlinks=True,system_site_packages=True).create(hardware/'.venv')
             target=prefix/'share/harness/integrations/so101'
             shutil.copytree(ROOT/'integrations/so101',target,ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT/'integrations/rearguard_robot_descriptions',prefix/'share/harness/python/rearguard_robot_descriptions')
+            shutil.copytree(ROOT/'robot_descriptions',prefix/'share/harness/robot-descriptions')
             result=installer.install_so101(hardware,prefix)
             self.assertEqual(result['status'],'installed')
             installer.install_so101(hardware,prefix,check=True)

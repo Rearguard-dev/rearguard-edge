@@ -12,14 +12,14 @@ class RecoveryMotionHistory {
   Json arm_;
   Ns epoch_ = -1, frozen_epoch_ = -1, reference_ = -1;
   Ns max_gap_ = 100000000;
-  double lookback_ = 5, alignment_ = .5;
+  double lookback_ = 5, alignment_ = .5, observation_velocity_scale_ = 1;
   bool invalid_ = false;
   Json at(Ns) const;
 public:
-  void configure(const Json &arm, double lookback_s = 5, double alignment_s = .5);
+  void configure(const Json &arm, double lookback_s = 5, double alignment_s = .5, double observation_velocity_scale = 1);
   void observe(const Json &measured, Ns epoch, Ns now);
   bool ready(Ns epoch, Ns now) const;
-  bool freeze(Ns epoch, Ns now);
+  bool freeze(Ns epoch, Ns now, double max_excursion_rad = 0);
   Json trajectory(const Json &current, bool align, double velocity_scale,
                   double acceleration_scale, double budget_s) const;
   Json receipt() const;

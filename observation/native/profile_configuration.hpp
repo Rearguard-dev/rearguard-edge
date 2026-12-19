@@ -15,13 +15,20 @@ inline Json proposition_meaning(const Json &p) {
 }
 inline Json recovery_selection(const Json &p) {
   Json result=Json::object();
-  for (const auto *key : {"recovery_action","recovery","reentry","unknown_response","handback_mode"})
+  for (const auto *key : {"recovery_action","action_parameters","recovery","reentry","unknown_response","handback_mode"})
     if (p.contains(key)) result[key]=p.at(key);
   return result;
 }
 // Reconcile desired configuration atomically. Historical evidence, bundles and
 // deployments remain auditable; a changed selection never inherits approval.
 inline Json reconcile_profile_configuration(Json &s,const Json &p,const std::string &actor) {
+  if (p.contains("robot_description")) {
+    const auto &description=p.at("robot_description");
+    require(description.is_object() && description.at("robot")==s.at("binding").at("robot") &&
+      description.size()==3 && description.at("version").is_string() &&
+      description.at("manifest_sha256").is_string() && description.at("manifest_sha256").get<std::string>().size()==64,
+      "invalid synchronized robot-description reference");
+  }
   const auto revision=p.at("configuration_revision");
   const auto &desired=p.at("propositions");
   require(revision.is_number_integer() && revision.get<Ns>()>=0,"invalid configuration revision");
@@ -75,7 +82,7 @@ inline Json reconcile_profile_configuration(Json &s,const Json &p,const std::str
       for (const auto *group : {"jobs","bundles"})
         for (auto &entry : s[group]) {
           const auto failure=s.at("failures").value(entry.value("failure_id",std::string{}),Json::object());
-          if (failure.value("proposition_id",std::string{})==id) entry["status"]="superseded";
+          if (entry.value("proposition_id",failure.value("proposition_id",std::string{}))==id) entry["status"]="superseded";
         }
     }
     value["description"]=description;
@@ -89,7 +96,7 @@ inline Json reconcile_profile_configuration(Json &s,const Json &p,const std::str
     for (const auto *group : {"jobs","bundles"})
       for (auto &entry : s[group]) {
         const auto failure=s.at("failures").value(entry.value("failure_id",std::string{}),Json::object());
-        if (failure.value("proposition_id",std::string{})==id) entry["status"]="superseded";
+        if (entry.value("proposition_id",failure.value("proposition_id",std::string{}))==id) entry["status"]="superseded";
       }
   }
   s["propositions"]=std::move(next); s["proposition_modes"]=std::move(modes);

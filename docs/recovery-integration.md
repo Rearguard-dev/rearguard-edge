@@ -1,5 +1,10 @@
 # Native recovery integration
 
+SO101 now supports automatic bounded-history provisioning without a static room
+model. See [SO101 setup and capability limits](so101-workcell-setup.md) and the
+[versioned robot-description library](../robot_descriptions/README.md). A static
+planning scene is required only by actions that claim scene-checked execution.
+
 The ROS observer constructs `make_ros_recovery_executor`. An approved artifact
 with `kind: recovery_action_library` selects the library; an existing artifact
 with `ros2_policy` and no `kind` selects the legacy trajectory executor. Unknown
@@ -176,6 +181,12 @@ physical-critic reference against the released executable. Saved recovery
 guidance alone does not grant actuator authority. `rearguard service status`
 exposes `recovery_installation` and `recovery_runtime` with their concrete
 blockers and active route receipts.
+
+The automatic SO101 provisioning and first-time physical registration are
+described in [so101-workcell-setup.md](so101-workcell-setup.md). The installed
+service now compiles supported configured actions and installs routes directly
+from a qualified workcell and the selected model; incident-review records are
+not prerequisites. Legacy incident/generated bundles remain separately supported.
 
 [recovery_client.hpp](../include/harness/recovery_client.hpp) provides the policy
 side gate, included in the release's public headers. Embed it at the sole nominal

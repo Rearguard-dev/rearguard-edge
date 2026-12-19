@@ -15,7 +15,7 @@ Json profile() {
     {"installed_deployments",{{"grasp","d1"}}},{"proposition_modes",{{"grasp","online"}}},
     {"deployments",{{"d1",{{"id","d1"},{"bundle_id","b1"},{"failure_id","f1"},{"content_hash",digest(content)}}}}},
     {"failures",{{"f1",{{"guidance_revision",2}}}}},
-    {"bundles",{{"b1",{{"id","b1"},{"status","approved"},{"guidance_revision",2},
+    {"bundles",{{"b1",{{"id","b1"},{"failure_id","f1"},{"status","approved"},{"guidance_revision",2},
       {"content",content},{"content_hash",digest(content)}}}}},
     {"propositions",{{"grasp",{{"recovery",{{"bundle_id","b1"},{"content_hash",digest(content)}}}}}}}};
 }

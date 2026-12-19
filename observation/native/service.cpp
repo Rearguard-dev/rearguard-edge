@@ -313,6 +313,35 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
       }
       const auto [entry,inserted]=stores.try_emplace(store,store);
       (void)inserted;
+      const auto provision=load_or_empty(service_root()/"control-provisioning.json");
+      if (provision.value("kind","")=="so101_control_provisioning") {
+        static std::map<std::string,Ns> retry_after;
+        std::string attempt;
+        try {
+          const auto before=entry->second.snapshot();
+          const auto model=load_or_empty(store/"models"/"active.json");
+          static const auto compiler_hash=file_hash(executable_path);
+          const auto key=digest(Json::array({compiler_hash,provision,model,
+            before.value("profile_configuration",Json(nullptr))}));
+          attempt=key;
+          if (before.contains("profile_configuration") && before.value("controller_reconciliation_key","")!=key &&
+              (!retry_after.contains(key) || monotonic_ns()>=retry_after.at(key))) {
+            // A configuration can return to an earlier value. Bind the command
+            // to this revision so replay protection cannot return an obsolete
+            // reconciliation receipt for an A -> B -> A transition.
+            const auto request_id="controller-"+digest(Json::array({key,before.at("revision")}));
+            const auto response=entry->second.apply({{"schema_version",1},{"request_id",request_id},
+              {"actor","installed_controller_reconciler"},{"expected_revision",before.at("revision")},
+              {"operation","reconcile_controller_routes"},{"payload",{{"reconciliation_key",key},
+                {"provisioning",provision},{"physical_model",model}}}});
+            record_event("recovery_installation","reconcile","success",response.at("result"));
+            retry_after.erase(key);
+          }
+        } catch (const std::exception &error) {
+          retry_after[attempt]=monotonic_ns()+30000000000LL;
+          record_event("recovery_installation","reconcile","failure",{{"message",error.what()}});
+        }
+      }
       const auto profile_snapshot=entry->second.snapshot_shared();
       const auto &profile=*profile_snapshot;
       if (profile.at("revision") != recovery_revision) {

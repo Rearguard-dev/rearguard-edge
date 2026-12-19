@@ -1,6 +1,7 @@
 #pragma once
 #include "execution_binding.hpp"
 #include "runtime.hpp"
+#include "recovery_routes.hpp"
 
 namespace harness::observation {
 // Installation is a projection of approved workflow state, never an approval.
@@ -12,6 +13,9 @@ inline Json recovery_installation(const Json &s) {
     {"deployments",Json::object()},{"blockers",Json::array()},
     {"configuration_revision",s.value("profile_configuration",Json::object()).value("configuration_revision",Json(nullptr))},
     {"preparation",s.value("recovery_preparation",Json::object())}};
+  result["robot_description_requirement"]=s.value("profile_configuration",Json::object()).value("robot_description",Json(nullptr));
+  result["robot_description"]=s.value("robot_description",Json(nullptr));
+  result["binding"]=s.at("binding"); // disarmed hardware bootstrap input
   const auto installed = installed_recovery_routes(s);
   const auto modes = s.value("proposition_modes",Json::object());
   std::set<std::string> online;
@@ -21,11 +25,16 @@ inline Json recovery_installation(const Json &s) {
   Json selected = nullptr;
   for (const auto &id : online) {
     try {
+      const auto failures=s.value("controller_route_blockers",Json::object());
+      if (!installed.contains(id) && failures.contains(id))
+        throw std::runtime_error(id+": "+failures.at(id).get<std::string>());
+      if (!installed.contains(id) && failures.contains("installation"))
+        throw std::runtime_error(failures.at("installation").dump());
       require(installed.contains(id), "no installed approved recovery for " + id);
       const auto &d = s.at("deployments").at(installed.at(id).get<std::string>());
       const auto &b = s.at("bundles").at(d.at("bundle_id").get<std::string>());
-      const auto &f = s.at("failures").at(d.at("failure_id").get<std::string>());
-      require(b.at("status") == "approved" && b.at("guidance_revision") == f.at("guidance_revision") &&
+      validate_recovery_source(s,d,b);
+      require(b.at("status") == "approved" &&
         b.at("content_hash") == d.at("content_hash") && digest(b.at("content")) == b.at("content_hash").get<std::string>() &&
         b.at("content").at("binding_hash") == s.at("binding_hash"), "recovery approval is stale for " + id);
       const auto &link = s.at("propositions").at(id).at("recovery");

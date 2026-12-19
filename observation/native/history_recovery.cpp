@@ -16,10 +16,13 @@ Json interpolate(const Json &a, const Json &b, double fraction) {
   return result;
 }
 }
-void RecoveryMotionHistory::configure(const Json &arm, double lookback_s, double alignment_s) {
+void RecoveryMotionHistory::configure(const Json &arm, double lookback_s, double alignment_s, double observation_velocity_scale) {
   require(std::isfinite(lookback_s) && lookback_s >= 1 && lookback_s <= 10 &&
           std::isfinite(alignment_s) && alignment_s > 0 && alignment_s <= 1 &&
           alignment_s < lookback_s, "invalid automatic history recovery horizon");
+  require(std::isfinite(observation_velocity_scale) && observation_velocity_scale>=1 && observation_velocity_scale<=10,
+    "invalid history observation continuity threshold");
+  observation_velocity_scale_=observation_velocity_scale;
   const auto n = arm.at("joint_order").size();
   require(n > 0 && n <= 64, "invalid history arm dimensions");
   for (const auto *key : {"lower","upper","velocity","acceleration"})
@@ -51,7 +54,7 @@ void RecoveryMotionHistory::observe(const Json &state, Ns epoch, Ns now) {
       const auto dt = static_cast<double>(t-samples_.back().t)/1e9;
       for (std::size_t i = 0; i < q.size(); ++i)
         require(std::abs(q[i].get<double>()-samples_.back().q[i].get<double>()) <=
-          1.05*arm_.at("velocity")[i].get<double>()*dt+1e-4, "discontinuous measured history");
+          observation_velocity_scale_*1.05*arm_.at("velocity")[i].get<double>()*dt+1e-4, "discontinuous measured history");
     }
     samples_.push_back({t, q}); invalid_ = false;
     while (samples_.size() > 2048 || (samples_.size() > 2 && now-samples_[1].t > 15000000000LL)) samples_.pop_front();
@@ -76,13 +79,41 @@ Json RecoveryMotionHistory::at(Ns stamp) const {
       static_cast<double>(stamp-samples_[i-1].t)/static_cast<double>(samples_[i].t-samples_[i-1].t));
   return samples_.back().q;
 }
-bool RecoveryMotionHistory::freeze(Ns epoch, Ns now) {
+bool RecoveryMotionHistory::freeze(Ns epoch, Ns now, double max_excursion_rad) {
   frozen_.clear(); frozen_epoch_ = reference_ = -1;
   if (!ready(epoch, now)) return false;
   const Ns target = now-static_cast<Ns>(lookback_*1e9);
   frozen_.push_back({target, at(target)});
   for (const auto &sample : samples_) if (sample.t > target) frozen_.push_back(sample);
   if (frozen_.back().t < now) frozen_.push_back({now, samples_.back().q});
+  if (max_excursion_rad > 0) {
+    // Select a real point on the most recent continuous approach. Trim at the
+    // first envelope crossing; never jump across an inadmissible part of it.
+    std::size_t first=frozen_.size()-1;
+    for (std::size_t index=frozen_.size()-1;index>0;--index) {
+      bool inside=true;
+      for (std::size_t axis=0;axis<frozen_.back().q.size();++axis)
+        inside=inside && std::abs(frozen_[index-1].q[axis].get<double>()-frozen_.back().q[axis].get<double>())<=max_excursion_rad;
+      if (!inside) break;
+      first=index-1;
+    }
+    // A stationary pause or a loop ending at the trigger pose is not a
+    // useful retreat target. Select the most separated admissible measured
+    // pose, retaining every intervening point on the reversed approach.
+    double separation=0;
+    std::size_t checkpoint_index=first;
+    for (std::size_t index=first;index<frozen_.size();++index) {
+      double distance=0;
+      for (std::size_t axis=0;axis<frozen_.back().q.size();++axis)
+        distance=std::max(distance,std::abs(frozen_[index].q[axis].get<double>()-frozen_.back().q[axis].get<double>()));
+      if (distance>separation) { separation=distance;checkpoint_index=index; }
+    }
+    if (separation<=arm_.at("goal_tolerance").get<double>()) { frozen_.clear();return false; }
+    frozen_.erase(frozen_.begin(),frozen_.begin()+static_cast<std::vector<Sample>::difference_type>(checkpoint_index));
+    if (frozen_.size()<2 || now-frozen_.front().t<static_cast<Ns>(alignment_*1e9)) {
+      frozen_.clear();return false;
+    }
+  }
   frozen_epoch_ = epoch; reference_ = now;
   return true;
 }
@@ -180,6 +211,8 @@ Json RecoveryMotionHistory::receipt() const {
     {"target_ns", reference_ < 0 ? -1 : reference_-static_cast<Ns>(lookback_*1e9)}};
 }
 Json automatic_history_retreat_recipe(const Json &binding, const Json &contract, const Json &implementations) {
+  const auto execution=contract.value("execution_binding",binding);
+  const bool bounded=execution.value("recovery_adapters",Json::object()).value("history",Json::object()).value("mode","")=="bounded_measured";
   Json stages = Json::array();
   const auto add = [&](const char *id, const char *action, const char *capability, Json parameters, int timeout, int settle) {
     Json stage = {{"id",id},{"action",action},{"capability",capability},
@@ -189,8 +222,8 @@ Json automatic_history_retreat_recipe(const Json &binding, const Json &contract,
     stages.push_back(stage);
   };
   add("settle", "pause_reobserve", "pause_condition_v1", Json::object(), 3000, 500);
-  add("retreat", "retreat_checkpoint", "measured_history_retreat_v1", {{"lookback_ms",5000},{"alignment_lead_ms",500}}, 60000, 0);
-  add("realign", "realign_checkpoint", "measured_history_realign_v1", Json::object(), 15000, 0);
+  add("retreat", "retreat_checkpoint", bounded ? "bounded_history_retreat_v1" : "measured_history_retreat_v1", {{"lookback_ms",5000},{"alignment_lead_ms",bounded ? 250 : 500}}, 60000, 0);
+  add("realign", "realign_checkpoint", bounded ? "bounded_history_realign_v1" : "measured_history_realign_v1", Json::object(), 15000, 0);
   return {{"schema_version",1},{"kind","recovery_action_library"},{"id","automatic-history-retreat-realign"},
     {"version","1"},{"binding_hash",digest(binding)},{"controller_id",contract.at("controller_id")},
     {"recovery_action","retreat_checkpoint"},{"rearm_predicate","incident_cleared"},{"stages",stages},

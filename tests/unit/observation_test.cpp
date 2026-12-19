@@ -1603,6 +1603,95 @@ void inference_suspension_tests() {
   check(blocked.step({},0).at("kind")=="blocked" && untouched.begins==0 && busy.completions==0,
     "an inference that cannot drain prevents recovery motor takeover");
 }
+void autonomous_controller_tests() {
+  Fixture f;
+  f.apply("set_profile_configuration",{{"configuration_revision",1},{"propositions",{
+    {"grasp",{{"boundary","Grasp failed"},{"recovery_action","retreat_checkpoint"},{"execution_mode","online"}}},
+    {"drop",{{"boundary","Object dropped"},{"recovery_action","retreat_checkpoint"},{"execution_mode","online"}}}}}});
+  Json bootstrap={{"schema_version",1},{"kind","so101_control_provisioning"},{"profile_id",f.store.snapshot().at("profile_id")},
+    {"binding_hash",digest(f.binding)},{"ready_for_routes",false},{"blockers",{"workspace geometry required"}},
+    {"snapshot",{{"binding",f.binding},{"binding_hash",digest(f.binding)}}}};
+  f.apply("reconcile_controller_routes",{{"reconciliation_key","bootstrap"},{"provisioning",bootstrap},{"physical_model",nullptr}});
+  check(f.store.snapshot().at("controller_route_blockers").at("installation").at(0)=="workspace geometry required",
+    "bootstrap works without a model, incident, or actuation permission");
+  const auto params=f.root/"planning.yaml";{ std::ofstream out(params);out<<"unit test fixture"; }
+  const auto site=f.root/"site.json";
+  Json qualification={{"scope","physical_workcell"},{"reviewer","unit test fixture"}};
+  atomic_json(site,{{"qualification",qualification}});
+  Json calibration={{"fixture","verified by the separate driver tests"}};
+  Json execution={{"schema_version",1},{"controller_manager",{{"id","rearguard_manager"}}},
+    {"nominal_controller",{{"id","rearguard_nominal"}}},{"recovery_controller",{{"id","rearguard_recovery"}}},
+    {"fallback_controller",{{"id","rearguard_hold"}}},{"recovery_adapters",Json::object()},
+    {"recovery_environment",{{"provider_id","cell"},{"calibration_sha256",digest(calibration)},
+      {"predicate_ids",{"physical_ready"}},
+      {"workcell",{{"planner",{{"parameters_file",params.string()},{"sha256",file_hash(params)}}}}}}}};
+  auto provision=bootstrap;provision["ready_for_routes"]=true;provision["blockers"]=Json::array();
+  provision["calibration"]=calibration;provision["qualification"]=qualification;
+  provision["site_config_path"]=site.string();provision["site_config_sha256"]=file_hash(site);
+  provision["snapshot"]["execution_binding"]=execution;provision["snapshot"]["execution_binding_hash"]=digest(execution);
+  const auto model=f.root/"physical-model";fs::create_directories(model);
+  Json manifest={{"trained",true},{"tensor_contract_version",2},{"propositions",{
+    {{"id","grasp"},{"definition","Grasp failed"}},{{"id","drop"},{"definition","Object dropped"}}}}};
+  atomic_json(model/"manifest.json",manifest);
+  Json files=Json::array();
+  for (const auto *name : {"vision.onnx","sensor.onnx","embodiment.onnx","fusion.onnx","decision.onnx"}) {
+    std::ofstream out(model/name);out<<"unit test graph fixture";
+  }
+  for (const auto *name : {"manifest.json","vision.onnx","sensor.onnx","embodiment.onnx","fusion.onnx","decision.onnx"})
+    files.push_back({{"name",name},{"sha256",file_hash(model/name)}});
+  Json physical={{"admitted",true},{"model_id","unit-test-physical-model"},
+    {"profile_id",f.store.snapshot().at("profile_id")},{"binding_hash",digest(f.binding)},
+    {"path",model.string()},{"files",files},{"active_proposition_ids",{"grasp","drop"}}};
+  const auto result=f.apply("reconcile_controller_routes",{{"reconciliation_key","qualified"},
+    {"provisioning",provision},{"physical_model",physical}});
+  auto state=f.store.snapshot();
+  check(state.at("failures").empty() && state.at("candidates").empty() && state.at("jobs").empty(),
+    "controller installation never synthesizes failure evidence or an incident");
+  if (!result.at("installed").empty()) {
+    check(result.at("installed").size()==2,"ROS action compiler installs both configured trigger routes");
+    const auto &a=state.at("deployments").at(result.at("installed").at("grasp").get<std::string>());
+    const auto &b=state.at("deployments").at(result.at("installed").at("drop").get<std::string>());
+    check(a.at("controller_id")==b.at("controller_id") && !a.contains("failure_id"),
+      "two independent decision routes share one controller without failure IDs");
+    FakeCritic critic;FakeController controller;
+    Runtime runtime(f.store,critic,controller,result.at("installed").at("grasp"));runtime.activate();
+    check(runtime.status=="nominal","runtime activation does not require accepted failures");
+    // A real robot package plus a bounded controller envelope needs no room
+    // model, planner configuration, incident, reviewer or external facts node.
+    const auto urdf=f.root/"robot.urdf";{std::ofstream out(urdf);out<<"<robot name='fixture'/>";}
+    const auto description_manifest=f.root/"description.json";atomic_json(description_manifest,{{"robot","so101"}});
+    Json description={{"robot","so101"},{"version","1.0.0"},{"path",urdf.string()},
+      {"urdf_sha256",file_hash(urdf)},{"manifest_path",description_manifest.string()},{"manifest_sha256",file_hash(description_manifest)}};
+    auto bounded=provision;
+    bounded["installation_kind"]="bounded_measured";bounded["robot_description"]=description;
+    bounded.erase("site_config_path");bounded.erase("qualification");
+    auto bounded_execution=execution;
+    bounded_execution["recovery_adapters"]["history"]={{"mode","bounded_measured"},{"max_excursion_rad",.5},{"max_duration_s",30}};
+    bounded_execution["recovery_environment"]["workcell"]={{"facts_mode","bounded_measured"},
+      {"workspace_collision_checked",false},{"robot_description",description}};
+    bounded["snapshot"]["execution_binding"]=bounded_execution;
+    bounded["snapshot"]["execution_binding_hash"]=digest(bounded_execution);
+    bounded["site_config_sha256"]=digest(bounded_execution);
+    const auto bounded_result=f.apply("reconcile_controller_routes",{{"reconciliation_key","bounded"},
+      {"provisioning",bounded},{"physical_model",physical}});
+    check(bounded_result.at("installed").size()==2,"bounded installed route does not require table or scene geometry");
+    const auto untrained=f.apply("reconcile_controller_routes",{{"reconciliation_key","no-model"},
+      {"provisioning",bounded},{"physical_model",nullptr}});
+    check(untrained.at("installed").empty() && f.store.snapshot().contains("control_provisioning"),
+      "untrained decision routes cannot prevent independent controller provisioning");
+    const auto preparation=f.store.snapshot().at("recovery_preparation");
+    check(preparation.at("grasp").at("controller_preparation_id")==preparation.at("drop").at("controller_preparation_id"),
+      "controller preparation remains shared without a decision model");
+    auto changed=bounded;changed["robot_description"]["urdf_sha256"]=std::string(64,'0');
+    rejects([&]{f.apply("reconcile_controller_routes",{{"reconciliation_key","tampered"},
+      {"provisioning",changed},{"physical_model",physical}});},"robot-description artifact changed");
+    physical["active_proposition_ids"]={"grasp"};
+    f.apply("reconcile_controller_routes",{{"reconciliation_key","model-change"},{"provisioning",provision},{"physical_model",physical}});
+    check(!installed_recovery_routes(f.store.snapshot()).contains("drop") &&
+      f.store.snapshot().at("controller_route_blockers").contains("drop"),"unsupported decision routes are revoked independently of shared controller preparation");
+  } else check(result.at("blockers").at("grasp").get<std::string>().find("compiler is unavailable")!=std::string::npos,
+    "builds without ROS never claim a physical controller was installed");
+}
 int main() {
   try {
     event_tests();
@@ -1623,6 +1712,7 @@ int main() {
     workflow_tests();
     profile_configuration_tests();
     inference_suspension_tests();
+    autonomous_controller_tests();
     recipe_workflow_tests();
     handover_tests();
     authorization_tests();

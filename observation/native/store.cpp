@@ -4,6 +4,7 @@
 #include "recovery_library.hpp"
 #include "execution_binding.hpp"
 #include "profile_configuration.hpp"
+#include "controller_installation.hpp"
 #include "history_recovery.hpp"
 #ifdef HARNESS_WITH_RECOVERY_ROS
 #include "ros_library_recovery.hpp"
@@ -86,6 +87,7 @@ Json snapshot(Database &db) {
   value["capabilities"]["multi_recovery_routes_v1"] = true;
   value["capabilities"]["execution_binding_v1"] = true;
   value["capabilities"]["profile_configuration_v1"] = true;
+  value["capabilities"]["robot_description_v1"] = true;
   return value;
 }
 const std::map<std::string, std::string> artifacts = {
@@ -147,6 +149,7 @@ void prepare_configured_recoveries(Json &s) {
       controller.update({{"id",controller_id},{"definition",definition},{"desired",true},
         {"status","workcell_integration_required"},{"blockers",Json::array()}});
       Json contract=Json::object();
+      if (s.contains("control_provisioning")) contract=s.at("control_provisioning").at("snapshot");
       bool shared_installed=false;
       for (const auto &[route,installed] : routes.items()) {
         const auto other=s.at("propositions").value(route,Json::object());
@@ -158,6 +161,8 @@ void prepare_configured_recoveries(Json &s) {
       }
       try {
         const auto execution=resolve_execution_binding(s.at("binding"),contract);
+        if (s.contains("control_provisioning") && !s.at("control_provisioning").value("ready_for_routes",false))
+          for (const auto &blocker : s.at("control_provisioning").at("blockers")) controller["blockers"].push_back(blocker);
         for (const auto *key : {"controller_manager","nominal_controller","recovery_controller",
                                "fallback_controller","recovery_adapters","recovery_environment"})
           if (!execution.contains(key))
@@ -775,7 +780,7 @@ Json Store::apply_internal(const Json &request, bool queue_sync_receipt) const {
     const auto op = request.at("operation").get<std::string>();
     auto result =
         transition(state, op, request.value("payload", Json::object()), actor);
-    if (op=="set_profile_configuration" || op=="accept_failure" || op=="request_recipe" ||
+    if (op=="reconcile_controller_routes" || op=="set_profile_configuration" || op=="accept_failure" || op=="request_recipe" ||
         op=="request_demonstration" || op=="submit_bundle" || op=="approve_bundle" ||
         op=="reject_bundle" || op=="deploy" || op=="deactivate" || op=="set_guidance")
       prepare_configured_recoveries(state);
@@ -869,6 +874,11 @@ Json Store::transition(Json &s, const std::string &op, const Json &p,
   }
   if (op == "set_profile_configuration")
     return reconcile_profile_configuration(s,p,actor);
+  if (op == "reconcile_controller_routes") {
+    const auto result=reconcile_controller_routes(s,p,*this);
+    s["controller_reconciliation_key"]=p.at("reconciliation_key");
+    return result;
+  }
   if (op == "set_proposition_modes") {
     require(!s.contains("profile_configuration"),"Edit execution modes in the saved profile configuration");
     const auto &modes = p.at("modes");

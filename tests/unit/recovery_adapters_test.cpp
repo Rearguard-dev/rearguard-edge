@@ -74,6 +74,7 @@ struct Fixture {
   Fixture(std::string robot, std::string variant, std::vector<std::string> names)
       : family(std::move(robot)), model(std::move(variant)), joints(std::move(names)),
         hashes({{"qualified_contact_exit_v1", std::string(64, 'f')}, {"operator_halt_v1", std::string(64, 'e')}, {"pause_condition_v1", std::string(64, 'a')},
+                {"bounded_history_retreat_v1", std::string(64, '9')}, {"bounded_history_realign_v1", std::string(64, '0')},
                 {"measured_history_retreat_v1", std::string(64, '7')}, {"measured_history_realign_v1", std::string(64, '8')},
                 {"moveit_joint_checkpoint_v1", std::string(64, 'b')},
                 {"gripper_gap_v1", std::string(64, 'c')}, {"nav2_pose_checkpoint_v1", std::string(64, 'd')}}),
@@ -178,6 +179,52 @@ void automatic_history_tests() {
     const auto aligned=f.transport.sent.back().request.at("trajectory");
     check(std::abs(aligned.at("points").back().at("positions")[0].get<double>()-.045)<1e-10,
           "alignment advances only half a second along the original approach");
+  }
+}
+void bounded_history_tests() {
+  for (int fault=0;fault<7;++fault) {
+    Fixture f("so101","so101",{"shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll"});
+    f.binding["recovery_adapters"].erase("moveit");
+    f.binding["recovery_adapters"]["history"]={{"mode","bounded_measured"},{"max_excursion_rad",.5},{"max_duration_s",30}};
+    if (fault==5) f.binding["recovery_adapters"]["history"]["max_excursion_rad"]=.001;
+    if (fault==6) f.binding["recovery_adapters"]["history"]["max_duration_s"]=.1;
+    f.contract["timeout_ms"]=90000;
+    f.manifest=automatic_history_retreat_recipe(f.binding,f.contract,f.hashes);
+    check(f.manifest.at("stages")[1].at("capability")=="bounded_history_retreat_v1","distinct capability cannot claim scene validation");
+    check(f.configure(),"bounded recipe prepares without MoveIt or a workspace model");
+    f.environment.state.update({{"motion_scope","bounded_measured"},{"workspace_collision_checked",false},
+      {"control_valid",true},{"disengaged",false},{"payload_modelled",false}});
+    check(!f.port.can_begin_episode(),"bounded recovery cannot invent cold history");
+    for (Ns i=0;i<=120;++i) {
+      f.environment.state["arm_positions"]=std::vector<double>(5,static_cast<double>(i)*.0015);
+      Observations o;o.epoch=1;o.receipt_ros_ns=2000000000LL+i*50000000LL;f.port.observe(o);
+    }
+    if (fault==5) {
+      check(!f.port.begin_episode() && f.transport.sent.empty(),"too little admissible continuous approach cannot invent a retreat");continue;
+    }
+    check(f.port.begin_episode(),"bounded episode freezes real measured history");
+    if (fault==1) f.environment.state["control_valid"]=false;
+    if (fault==2) f.environment.state["workspace_collision_checked"]=true;
+    if (fault==3) f.environment.state["motion_scope"]="scene_checked";
+    if (fault && fault<4) {
+      check(!f.port.start(f.recipe.stages[1]) && f.transport.sent.empty(),"incorrect bounded evidence cannot start motion");continue;
+    }
+    if (fault>=5) {
+      check(!f.port.start(f.recipe.stages[1]) && f.transport.sent.empty(),"oversized bounded history cannot execute");continue;
+    }
+    check(f.port.start(f.recipe.stages[1]),"bounded history starts guarded recovery trajectory");
+    check(f.transport.sent.size()==1 && f.transport.sent.back().backend==RecoveryBackend::joint_trajectory,
+      "bounded capability uses motor-owner trajectory guard without a fake collision service");
+    check(f.transport.sent.back().request.at("joint_order").size()==5,"gripper never replayed");
+    if (fault==4) {
+      f.environment.state["control_valid"]=false;
+      check(f.port.poll()=="failed" && f.transport.cancels==1,"lost measured control cancels bounded trajectory");continue;
+    }
+    check(f.port.poll()=="running","bounded motion remains active until terminal result");
+    f.transport.finish(ActionState::succeeded);
+    check(f.port.poll()=="succeeded","bounded trajectory result can complete stage");
+    check(f.port.state_report().at("automatic_retreat").at("workspace_collision_checked")==false,
+      "telemetry explicitly reports environmental collision checks unavailable");
   }
 }
 void movement_tests() {
@@ -373,6 +420,7 @@ int main() {
     });
     operator_halt_adapter_tests();
     automatic_history_tests();
+    bounded_history_tests();
     movement_tests(); binding_tests(); cancellation_tests(); tool_and_base_tests(); composition_tests();
     std::cout << checks << " multi-arm recovery adapter checks passed\n"; return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

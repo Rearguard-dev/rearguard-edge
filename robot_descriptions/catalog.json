@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "robots": {
+    "so101": {
+      "robot": "so101",
+      "version": "1.0.0",
+      "manifest_sha256": "61ad6d3d70d0c1bc341167887aa78ae9cf15203c608ccf645990b7db9b183d80"
+    }
+  }
+}

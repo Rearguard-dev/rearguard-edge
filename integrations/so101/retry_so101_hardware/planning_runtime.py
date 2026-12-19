@@ -13,7 +13,7 @@ def parameters(config):
 
 
 class PlanningRuntime:
-    def __init__(self,config,scene_service,adapters):
+    def __init__(self,config,scene_service,adapters,scene_apply_service=None):
         from ament_index_python.packages import get_package_prefix
         path = parameters(config)
         data = path.read_bytes()
@@ -24,12 +24,15 @@ class PlanningRuntime:
         frozen.write_bytes(data);frozen.chmod(0o400)
         executable = Path(get_package_prefix('moveit_ros_move_group'))/'lib/moveit_ros_move_group/move_group'
         try:
-            self.child = subprocess.Popen([str(executable),'--ros-args','--params-file',str(frozen),
+            command = [str(executable),'--ros-args','--params-file',str(frozen),
                 '-p','allow_trajectory_execution:=false','-p','moveit_manage_controllers:=false',
                 '-r','__node:=rearguard_so101_planning',
                 '-r','get_planning_scene:='+scene_service,
                 '-r','check_state_validity:='+adapters['state_validity_service'],
-                '-r','move_action:='+adapters['action']],stdin=subprocess.DEVNULL)
+                '-r','move_action:='+adapters['action']]
+            if scene_apply_service is not None:
+                command += ['-r','apply_planning_scene:='+scene_apply_service]
+            self.child = subprocess.Popen(command,stdin=subprocess.DEVNULL)
         except Exception:
             self.directory.cleanup()
             raise
