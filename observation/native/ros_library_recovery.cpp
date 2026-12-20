@@ -32,6 +32,7 @@ class RosWorkcellChannel final : public RecoveryWorkcellChannel {
   RecoveryChannelMessage state_, ack_;
   Json joints_, binding_;
   std::deque<Json> joint_history_;
+  std::deque<RecoveryChannelMessage> timed_states_, timed_joints_;
   bool collect_joint_history_ = false;
   Ns joint_receipt_ = -1;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joints_sub_;
@@ -56,6 +57,10 @@ class RosWorkcellChannel final : public RecoveryWorkcellChannel {
       if (target.payload.is_object() && value.value<Ns>("epoch", -1) == target.payload.value<Ns>("epoch", -1) &&
           value.value<Ns>("t_ns", -1) < target.payload.value<Ns>("t_ns", -1)) return;
       target = {std::move(value), monotonic_ns()};
+      if (!ack && collect_joint_history_) {
+        timed_states_.push_back(target);
+        if (timed_states_.size() > 32) timed_states_.pop_front();
+      }
     } catch (...) {}
   }
 public:
@@ -72,6 +77,8 @@ public:
         std::scoped_lock lock(mutex_);
         binding_ = binding; joints_ = nullptr; joint_receipt_ = -1; state_ = {}; ack_ = {};
         joint_history_.clear();
+        timed_states_.clear();
+        timed_joints_.clear();
         collect_joint_history_ = binding.at("recovery_adapters").value("history", Json::object()).value("mode", "") == "bounded_measured";
       }
       const auto input_binding = std::make_shared<const Json>(binding);
@@ -112,8 +119,14 @@ public:
           joints_ = {{"joint_t_ns", stamp}, {"nominal_positions", positions}, {"arm_positions", arm}, {"arm_velocities", velocities}};
           joint_receipt_ = monotonic_ns();
           if (collect_joint_history_) {
-            if (!joint_history_.empty() && stamp < joint_history_.back().at("t_ns").get<Ns>())
+            if (!timed_joints_.empty() && stamp < timed_joints_.back().payload.at("joint_t_ns").get<Ns>()) {
               joint_history_.clear();
+              timed_joints_.clear();
+              timed_states_.clear();
+              state_ = {};
+            }
+            timed_joints_.push_back({joints_, joint_receipt_});
+            if (timed_joints_.size() > 32) timed_joints_.pop_front();
             joint_history_.push_back({{"t_ns", stamp}, {"arm_positions", std::move(arm)}});
             if (joint_history_.size() > 2048) joint_history_.pop_front();
           }
@@ -134,15 +147,38 @@ public:
   }
   RecoveryChannelMessage state() override {
     std::scoped_lock lock(mutex_);
-    if (!joints_.is_object() || !state_.payload.is_object()) return {};
-    auto result = state_; result.payload.update(joints_);
-    result.received_monotonic_ns = std::min(result.received_monotonic_ns, joint_receipt_);
+    return combine(state_, joints_, joint_receipt_);
+  }
+  RecoveryChannelMessage state_at(Ns epoch, Ns through) override {
+    std::scoped_lock lock(mutex_);
+    if (!collect_joint_history_) return combine(state_, joints_, joint_receipt_);
+    const auto facts = std::find_if(timed_states_.rbegin(), timed_states_.rend(), [&](const auto &message) {
+      const auto &v = message.payload;
+      return v.contains("epoch") && v.at("epoch").is_number_integer() && v.at("epoch") == epoch &&
+        v.contains("t_ns") && v.at("t_ns").is_number_integer() && v.at("t_ns").template get<Ns>() <= through;
+    });
+    if (facts == timed_states_.rend()) return {};
+    // The bounded provider timestamps facts with the encoder sample they
+    // describe. Use that exact sample, including its original receipt time.
+    const auto stamp = facts->payload.at("t_ns").get<Ns>();
+    const auto joint = std::find_if(timed_joints_.rbegin(), timed_joints_.rend(), [&](const auto &message) {
+      return message.payload.at("joint_t_ns") == stamp;
+    });
+    if (joint == timed_joints_.rend()) return {};
+    return combine(*facts, joint->payload, joint->received_monotonic_ns);
+  }
+private:
+  RecoveryChannelMessage combine(const RecoveryChannelMessage &facts, const Json &joints, Ns joint_receipt) const {
+    if (!joints.is_object() || !facts.payload.is_object()) return {};
+    auto result = facts; result.payload.update(joints);
+    result.received_monotonic_ns = std::min(result.received_monotonic_ns, joint_receipt);
     bool stopped = true;
     const auto tolerance = binding_.at("recovery_adapters").at("arm").at("stopped_velocity").get<double>();
-    for (const auto &v : joints_.at("arm_velocities")) if (std::abs(v.get<double>()) > tolerance) stopped = false;
+    for (const auto &v : joints.at("arm_velocities")) if (std::abs(v.get<double>()) > tolerance) stopped = false;
     result.payload["quiescent"] = stopped && result.payload.value("quiescent", false);
     return result;
   }
+public:
   RecoveryChannelMessage acknowledgement() override { std::scoped_lock lock(mutex_); return ack_; }
   bool owns(const std::string &, const Json &binding) override {
     if (!controllers_ || !controllers_->service_is_ready()) return false;

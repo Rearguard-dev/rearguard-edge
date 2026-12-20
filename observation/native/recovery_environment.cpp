@@ -82,7 +82,7 @@ void ChannelRecoveryEnvironment::observe(const Observations &value) {
     } catch (...) {}
     cached = std::move(next);
   };
-  capture(channel_.state(), measured_);
+  capture(channel_.state_at(value.epoch, value.receipt_ros_ns), measured_);
   capture(channel_.acknowledgement(), acknowledgement_);
 }
 Json ChannelRecoveryEnvironment::fresh(const RecoveryChannelMessage &message) const {

@@ -12,6 +12,7 @@ struct RecoveryWorkcellChannel {
   virtual ~RecoveryWorkcellChannel() = default;
   virtual bool configure(const Json &, const Json &) = 0;
   virtual RecoveryChannelMessage state() = 0;
+  virtual RecoveryChannelMessage state_at(Ns, Ns) { return state(); }
   virtual Json take_joint_history(Ns) { return nullptr; }
   virtual RecoveryChannelMessage acknowledgement() = 0;
   virtual bool owns(const std::string &, const Json &) = 0;

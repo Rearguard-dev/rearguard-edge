@@ -11,7 +11,7 @@
 using namespace harness::observation;
 using namespace std::chrono_literals;
 namespace {
-void run(const std::shared_ptr<rclcpp::Context> &context) {
+void run(const std::shared_ptr<rclcpp::Context> &context, bool bounded) {
   const std::vector<std::string> names{"j1", "j2", "j3", "j4", "j5"};
   Json claims = Json::array(); for (const auto &name : names) claims.push_back(name + "/position");
   Json arm = {{"joint_order", names}, {"resource", "arm"}, {"units", "rad"},
@@ -27,6 +27,9 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
       {"state_topic", "/rearguard/test/state"}, {"request_topic", "/rearguard/test/request"}, {"ack_topic", "/rearguard/test/ack"},
       {"resources", {{"arm", {{"controller_id", "rearguard_test_recovery"}, {"claimed_interfaces", claims}}}}},
       {"command_lower", std::vector<double>(5, -1)}, {"command_upper", std::vector<double>(5, 1)}, {"max_start_delta", 0.02}}}};
+  if (bounded)
+    binding["recovery_adapters"]["history"] = {
+      {"mode", "bounded_measured"}, {"max_excursion_rad", .5}, {"max_duration_s", 30}};
   auto node = std::make_shared<rclcpp::Node>("rearguard_library_mock_cell", rclcpp::NodeOptions().context(context));
   auto states = node->create_publisher<std_msgs::msg::String>("/rearguard/test/state", rclcpp::QoS(4));
   auto joints = node->create_publisher<sensor_msgs::msg::JointState>("/rearguard/test/joints", rclcpp::SensorDataQoS());
@@ -83,11 +86,24 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
   const auto deadline = std::chrono::steady_clock::now() + 8s;
   auto tick = [&] {
     require(std::chrono::steady_clock::now() < deadline, "live library protocol timed out");
-    Observations observations; observations.epoch = 1; observations.receipt_ros_ns = node->now().nanoseconds();
-    recovery->observe(observations, static_cast<double>(monotonic_ns())/1e9); std::this_thread::sleep_for(15ms);
+    Observations observations; observations.epoch = 1;
+    observations.receipt_ros_ns = node->now().nanoseconds() - (bounded ? 35000000 : 0);
+    recovery->observe(observations, static_cast<double>(monotonic_ns())/1e9);
+    std::this_thread::sleep_for(15ms);
+    return observations.receipt_ros_ns;
   };
   // Discovery and fresh measured facts must precede the first stage entry.
   for (int i = 0; i < 20; ++i) tick();
+  if (bounded) {
+    // Let newer DDS messages arrive before processing an older observer tick.
+    // The sample returned for that tick must still have matching source stamps.
+    const auto cutoff = tick();
+    const auto measured = recovery->telemetry().at("workcell_state");
+    require(measured.is_object() && measured.at("t_ns").get<Ns>() <= cutoff &&
+      measured.at("joint_t_ns") == measured.at("t_ns"), "bounded workcell selects a causal paired sample");
+    fs::remove(path);
+    return;
+  }
   if (!recovery->begin()) throw std::runtime_error("live library stage failed to begin: " + recovery->telemetry().dump());
   while (recovery->poll() != "succeeded") tick();
   const Json recovery_context = {{"episode_id", "episode"}, {"deployment_id", "deployment"}, {"deployment_content_hash", "content"}};
@@ -104,6 +120,6 @@ void run(const std::shared_ptr<rclcpp::Context> &context) {
 }
 int main() {
   auto context = std::make_shared<rclcpp::Context>(); context->init(0, nullptr);
-  try { run(context); context->shutdown("test complete"); std::cout << "live library and client handback protocol passed\n"; }
+  try { run(context, false); run(context, true); context->shutdown("test complete"); std::cout << "live library and client handback protocol passed\n"; }
   catch (...) { context->shutdown("test failed"); throw; }
 }
