@@ -94,7 +94,9 @@ class FollowerNode(Node):
         calibration = {name:{field:getattr(self.robot.bus.calibration[name],field)
             for field in ('id','drive_mode','homing_offset','range_min','range_max')} for name in JOINT_ORDER}
         self.recovery_calibration = calibration
-        if recovery_snapshot is None:
+        # A valid shadow receipt deliberately has no recovery snapshot.
+        # Bootstrap only when loading recovery failed and arming is already blocked.
+        if recovery_snapshot is None and self.recovery_setup_error is not None:
             try:
                 receipt = json.loads(installation_path().read_text())
                 if receipt.get('domain_id') != int(os.environ.get('ROS_DOMAIN_ID','0')):

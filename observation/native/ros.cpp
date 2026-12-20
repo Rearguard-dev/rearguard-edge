@@ -748,6 +748,17 @@ class Observer {
         }
       }
     if (runtime_) {
+      // Capture and detection retain the queue's receipt clock. A live control
+      // decision can use already-received workcell facts up to its actual start.
+      // Otherwise a delayed tick pairs old facts with a current watchdog check.
+      if (config_.at("clock") == "ros_system" && dispatch_monotonic_) {
+        const auto control_time = node_->now().nanoseconds();
+        const auto lag = monotonic_ns() - *dispatch_monotonic_;
+        fresh = fresh && lag <= kEnforcementWorkcellAgeNs &&
+          control_time >= observations.receipt_ros_ns &&
+          control_time-observations.receipt_ros_ns <= kEnforcementWorkcellAgeNs;
+        if (fresh) observations.receipt_ros_ns = control_time;
+      }
       const auto result = runtime_->step(
           observations, static_cast<double>(monotonic_ns()) / 1e9, fresh);
       if (!result.is_null()) event("runtime", {{"transition", result}});
@@ -758,7 +769,8 @@ class Observer {
         lease_revision_ = profile->at("revision").get<Ns>();
       }
       enforcement_leases_->publish(string_message(enforcement_lease(
-        lease_installation_,evidence_.state.at("runtime"),fresh,*evidence_.now,id_)));
+        lease_installation_,evidence_.state.at("runtime"),fresh,observations.receipt_ros_ns,id_,
+        node_->now().nanoseconds())));
     }
     evidence_.state["critic"] = inference_->telemetry();
     if (runtime_ && runtime_->decisions_suspended()) {

@@ -70,9 +70,11 @@ inline Json recovery_installation(const Json &s) {
   return result;
 }
 
-// Emitted by the actual observer tick, not by the supervisor or installer.
+inline constexpr Ns kEnforcementWorkcellAgeNs = 100000000LL;
+
+// Keep the decision timestamp on the wire and check freshness again before publish.
 inline Json enforcement_lease(const Json &installation, const Json &runtime, bool fresh,
-                              Ns now, const std::string &observer) {
+                              Ns now, const std::string &observer, std::optional<Ns> publish_at = std::nullopt) {
   Json result = {{"schema_version",1},{"kind","enforcement_lease"},
     {"profile_id",installation.at("profile_id")},{"binding_hash",installation.at("binding_hash")},
     {"deployments",installation.at("deployments")},{"observer_id",observer},{"t_ns",now},
@@ -80,6 +82,9 @@ inline Json enforcement_lease(const Json &installation, const Json &runtime, boo
   if (installation.value("status","") != "installed") return result;
   result["execution_binding_hash"] = installation.at("snapshot").at("execution_binding_hash");
   try {
+    const auto emitted_at = publish_at.value_or(now);
+    require(emitted_at >= now && emitted_at-now <= kEnforcementWorkcellAgeNs,
+      "observer decision expired before lease publication");
     require(fresh && !installation.at("deployments").empty() &&
       runtime.at("profile_revision") == installation.at("profile_revision") &&
       (runtime.at("status") == "nominal" || runtime.at("status") == "recovering") &&
@@ -93,7 +98,7 @@ inline Json enforcement_lease(const Json &installation, const Json &runtime, boo
       entry_ready = entry_ready && route.value("controller_entry_ready",false);
       const auto &state = route.at("recovery").at("workcell_state");
       require(state.is_object() && state.at("t_ns").get<Ns>() <= now &&
-        now-state.at("t_ns").get<Ns>() <= 100000000LL &&
+        emitted_at-state.at("t_ns").get<Ns>() <= kEnforcementWorkcellAgeNs &&
         !state.value("scene_revision","").empty(), "workcell facts are unavailable");
     }
     result["ready"] = true;

@@ -152,20 +152,21 @@ public:
   RecoveryChannelMessage state_at(Ns epoch, Ns through) override {
     std::scoped_lock lock(mutex_);
     if (!collect_joint_history_) return combine(state_, joints_, joint_receipt_);
-    const auto facts = std::find_if(timed_states_.rbegin(), timed_states_.rend(), [&](const auto &message) {
-      const auto &v = message.payload;
-      return v.contains("epoch") && v.at("epoch").is_number_integer() && v.at("epoch") == epoch &&
-        v.contains("t_ns") && v.at("t_ns").is_number_integer() && v.at("t_ns").template get<Ns>() <= through;
-    });
-    if (facts == timed_states_.rend()) return {};
-    // The bounded provider timestamps facts with the encoder sample they
-    // describe. Use that exact sample, including its original receipt time.
-    const auto stamp = facts->payload.at("t_ns").get<Ns>();
-    const auto joint = std::find_if(timed_joints_.rbegin(), timed_joints_.rend(), [&](const auto &message) {
-      return message.payload.at("joint_t_ns") == stamp;
-    });
-    if (joint == timed_joints_.rend()) return {};
-    return combine(*facts, joint->payload, joint->received_monotonic_ns);
+    for (auto facts = timed_states_.rbegin(); facts != timed_states_.rend(); ++facts) {
+      const auto &v = facts->payload;
+      if (!v.contains("epoch") || !v.at("epoch").is_number_integer() || v.at("epoch") != epoch ||
+          !v.contains("t_ns") || !v.at("t_ns").is_number_integer()) continue;
+      const auto stamp = v.at("t_ns").get<Ns>();
+      if (stamp > through) continue;
+      // Facts describe an exact encoder sample. If DDS delivered only one
+      // half of a pair, use the most recent complete pair and keep its age.
+      const auto joint = std::find_if(timed_joints_.rbegin(), timed_joints_.rend(), [&](const auto &message) {
+        return message.payload.at("joint_t_ns") == stamp;
+      });
+      if (joint != timed_joints_.rend())
+        return combine(*facts, joint->payload, joint->received_monotonic_ns);
+    }
+    return {};
   }
 private:
   RecoveryChannelMessage combine(const RecoveryChannelMessage &facts, const Json &joints, Ns joint_receipt) const {

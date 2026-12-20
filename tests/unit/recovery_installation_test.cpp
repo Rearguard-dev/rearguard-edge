@@ -58,6 +58,9 @@ int main() {
   check(enforcement_lease(installed,awaiting_rearm,true,1000000000,"observer").at("entry_ready") == false);
   check(enforcement_lease(installed,runtime,false,1000000000,"observer").at("ready") == false);
   check(enforcement_lease(installed,runtime,true,1200000000,"observer").at("ready") == false);
+  check(enforcement_lease(installed,runtime,true,1040000000,"observer",1070000000).at("ready") == true);
+  check(enforcement_lease(installed,runtime,true,1040000000,"observer",1100000001).at("ready") == false);
+  check(enforcement_lease(installed,runtime,true,1040000000,"observer",1039999999).at("ready") == false);
   for (const auto *key : {"deployment_id","critic_ready","controller_ready","status"}) {
     auto bad = runtime; bad["routes"]["grasp"].erase(key);
     check(enforcement_lease(installed,bad,true,1000000000,"observer").at("ready") == false);
