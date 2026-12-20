@@ -28,6 +28,7 @@ struct Environment final : RecoveryEnvironment {
   Observations obs;
   std::set<std::string> owned = {"arm", "tool", "base"};
   bool qualified = true, completion = true, quiet = true;
+  bool measured_available = true;
   unsigned preparations = 0, commits = 0;
   bool contact_started = false, contact_stopped = false;
   std::string contact_result = "running";
@@ -38,7 +39,7 @@ struct Environment final : RecoveryEnvironment {
   RecoveryEvidence test(const std::string &predicate) override {
     return {true, predicate != "complete" || completion, obs.epoch, obs.receipt_ros_ns, state.at("scene_revision")};
   }
-  Json measured_state() const override { return state; }
+  Json measured_state() const override { return measured_available ? state : Json(nullptr); }
   bool owns(const std::string &resource) const override { return owned.contains(resource); }
   bool quiescent() const override { return quiet; }
   bool prepare_client(const Json &t, const Json &) override { ++preparations; transaction = t; return true; }
@@ -197,7 +198,9 @@ void bounded_history_tests() {
     check(!f.port.can_begin_episode(),"bounded recovery cannot invent cold history");
     for (Ns i=0;i<=120;++i) {
       f.environment.state["arm_positions"]=std::vector<double>(5,static_cast<double>(i)*.0015);
+      f.environment.measured_available = i != 60;
       Observations o;o.epoch=1;o.receipt_ros_ns=2000000000LL+i*50000000LL;f.port.observe(o);
+      if (i == 60) check(!f.port.can_begin_episode(),"missing current evidence cannot authorize entry");
     }
     if (fault==5) {
       check(!f.port.begin_episode() && f.transport.sent.empty(),"too little admissible continuous approach cannot invent a retreat");continue;

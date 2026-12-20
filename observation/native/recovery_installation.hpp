@@ -2,6 +2,7 @@
 #include "execution_binding.hpp"
 #include "runtime.hpp"
 #include "recovery_routes.hpp"
+#include <algorithm>
 
 namespace harness::observation {
 // Installation is a projection of approved workflow state, never an approval.
@@ -23,6 +24,11 @@ inline Json recovery_installation(const Json &s) {
   if (!s.contains("proposition_modes"))
     for (const auto &[id,d] : installed.items()) { (void)d; online.insert(id); }
   Json selected = nullptr;
+  const bool awaiting_so101_provisioning = s.contains("profile_configuration") &&
+    s.at("binding").value("robot", "") == "so101" && !s.contains("control_provisioning") &&
+    std::any_of(online.begin(), online.end(), [&](const auto &id) { return !installed.contains(id); });
+  if (awaiting_so101_provisioning)
+    result["blockers"].push_back("Waiting for the disarmed SO101 driver to publish controller provisioning after motor-bus connection and calibration");
   for (const auto &id : online) {
     try {
       const auto failures=s.value("controller_route_blockers",Json::object());
@@ -30,6 +36,7 @@ inline Json recovery_installation(const Json &s) {
         throw std::runtime_error(id+": "+failures.at(id).get<std::string>());
       if (!installed.contains(id) && failures.contains("installation"))
         throw std::runtime_error(failures.at("installation").dump());
+      if (!installed.contains(id) && awaiting_so101_provisioning) continue;
       require(installed.contains(id), "no installed approved recovery for " + id);
       const auto &d = s.at("deployments").at(installed.at(id).get<std::string>());
       const auto &b = s.at("bundles").at(d.at("bundle_id").get<std::string>());

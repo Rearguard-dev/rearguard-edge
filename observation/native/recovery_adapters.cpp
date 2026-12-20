@@ -222,14 +222,21 @@ bool AdapterRecoveryLibraryPort::validate_stage(const RecoveryStage &stage) cons
 }
 void AdapterRecoveryLibraryPort::observe(const Observations &obs) {
   observations_ = obs; environment_.observe(obs);
-  if (history_enabled_) history_.observe(environment_.measured_state(), obs.epoch, obs.receipt_ros_ns);
+  if (history_enabled_) {
+    const auto measured = environment_.measured_state();
+    // Workcell facts and encoder samples arrive independently. A tick without
+    // a matched state contributes no sample. History still checks the actual
+    // time between samples, and entry requires fresh workcell evidence.
+    if (!measured.is_null()) history_.observe(measured, obs.epoch, obs.receipt_ros_ns);
+  }
 }
 bool AdapterRecoveryLibraryPort::can_begin_episode() const {
-  return !history_enabled_ || history_.ready(observations_.epoch, observations_.receipt_ros_ns);
+  return !history_enabled_ || (!environment_.measured_state().is_null() &&
+    history_.ready(observations_.epoch, observations_.receipt_ros_ns));
 }
 bool AdapterRecoveryLibraryPort::begin_episode() {
   history_plan_ = nullptr;
-  history_frozen_ = history_enabled_ && history_.freeze(observations_.epoch, observations_.receipt_ros_ns,
+  history_frozen_ = history_enabled_ && can_begin_episode() && history_.freeze(observations_.epoch, observations_.receipt_ros_ns,
     bounded_history(config_) ? config_.at("history").at("max_excursion_rad").get<double>() : 0);
   return !history_enabled_ || history_frozen_;
 }

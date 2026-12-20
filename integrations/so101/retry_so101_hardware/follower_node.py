@@ -58,6 +58,7 @@ class FollowerNode(Node):
 
         # Import late so unit tests and ROS graph tooling need not import the
         # Feetech SDK merely to inspect this package.
+        self.get_logger().info("Initializing SO101 motor driver; command gate remains DISARMED.")
         from lerobot.robots.so_follower.config_so_follower import SO101FollowerConfig
         from lerobot.robots.so_follower.so_follower import SO101Follower
 
@@ -82,7 +83,9 @@ class FollowerNode(Node):
         self.robot = SO101Follower(config)
         # Never start an interactive calibration inside a launch. Missing
         # calibration is an explicit bring-up error handled by 03_calibrate.sh.
+        self.get_logger().info(f"Connecting to SO101 motor bus on {port}; command gate remains DISARMED.")
         self.robot.connect(calibrate=False)
+        self.get_logger().info("SO101 motor bus connected; checking calibration and preparing recovery interfaces.")
         if not self.robot.is_calibrated:
             self.robot.disconnect()
             raise RuntimeError(
@@ -202,10 +205,10 @@ class FollowerNode(Node):
             return installed_snapshot(path)
         except (RuntimeError, ValueError, KeyError, OSError) as exc:
             self.recovery_setup_error = str(exc)
-            self.get_logger().error(
-                'Recovery unavailable; ROS observations remain enabled, arming is blocked: '
+            self.get_logger().warning(
+                'Recovery setup pending; continuing disarmed robot startup: '
                 + self.recovery_setup_error
-                + '. Resolve recovery installation, then restart the robot stack.')
+                + '. Automatic provisioning will be attempted after motor-bus connection.')
             return None
 
     def _publish_armed(self) -> None:

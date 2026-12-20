@@ -40,6 +40,13 @@ int main() {
   }
   auto missing = p; missing["proposition_modes"]["another"] = "online";
   check(recovery_installation(missing).at("status") == "blocked");
+  auto bootstrap = p;
+  bootstrap["binding"]["robot"] = "so101";
+  bootstrap["profile_configuration"] = Json::object();
+  bootstrap["installed_deployments"] = Json::object();
+  const auto pending = recovery_installation(bootstrap);
+  check(pending.at("status") == "blocked" && !pending.contains("snapshot"));
+  check(pending.at("blockers").at(0).get<std::string>().find("motor-bus connection and calibration") != std::string::npos);
   Json runtime = {{"profile_revision",7},{"status","nominal"},{"route_errors",Json::object()},
     {"routes",{{"grasp",{{"deployment_id","d1"},{"status","nominal"},
       {"critic_ready",true},{"controller_ready",true},{"controller_entry_ready",true},
