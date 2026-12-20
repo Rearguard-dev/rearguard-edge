@@ -1,9 +1,11 @@
 // Limits/poses here are synthetic test values, never hardware defaults.
 #include "recovery_adapters.hpp"
 #include "controller_handover.hpp"
+#include <algorithm>
 #include <iostream>
 #include <limits>
 #include <set>
+#include <utility>
 using namespace harness::observation;
 namespace {
 unsigned checks = 0;
@@ -29,6 +31,7 @@ struct Environment final : RecoveryEnvironment {
   std::set<std::string> owned = {"arm", "tool", "base"};
   bool qualified = true, completion = true, quiet = true;
   bool measured_available = true;
+  Json encoder_batch;
   unsigned preparations = 0, commits = 0;
   bool contact_started = false, contact_stopped = false;
   std::string contact_result = "running";
@@ -40,6 +43,7 @@ struct Environment final : RecoveryEnvironment {
     return {true, predicate != "complete" || completion, obs.epoch, obs.receipt_ros_ns, state.at("scene_revision")};
   }
   Json measured_state() const override { return measured_available ? state : Json(nullptr); }
+  Json take_joint_history(Ns) override { return std::exchange(encoder_batch, Json(nullptr)); }
   bool owns(const std::string &resource) const override { return owned.contains(resource); }
   bool quiescent() const override { return quiet; }
   bool prepare_client(const Json &t, const Json &) override { ++preparations; transaction = t; return true; }
@@ -228,6 +232,31 @@ void bounded_history_tests() {
     check(f.port.poll()=="succeeded","bounded trajectory result can complete stage");
     check(f.port.state_report().at("automatic_retreat").at("workspace_collision_checked")==false,
       "telemetry explicitly reports environmental collision checks unavailable");
+  }
+}
+void buffered_encoder_history_tests() {
+  for (const bool encoder_gap : {false, true}) {
+    Fixture f("so101","so101",{"shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll"});
+    f.binding["recovery_adapters"].erase("moveit");
+    f.binding["recovery_adapters"]["history"]={{"mode","bounded_measured"},{"max_excursion_rad",.5},{"max_duration_s",30}};
+    f.contract["timeout_ms"]=90000;
+    f.manifest=automatic_history_retreat_recipe(f.binding,f.contract,f.hashes);
+    check(f.configure(),"bounded recipe accepts independent encoder reports");
+    f.environment.state.update({{"motion_scope","bounded_measured"},{"workspace_collision_checked",false},{"control_valid",true}});
+    for (Ns i=0;i<=120;i+=4) {
+      f.environment.encoder_batch=Json::array();
+      for (Ns j=std::max<Ns>(0,i-3);j<=i;++j) {
+        if (encoder_gap && j>=59 && j<=61) continue;
+        f.environment.encoder_batch.push_back({{"epoch",1},{"t_ns",2000000000LL+j*50000000LL},
+          {"arm_positions",std::vector<double>(5,static_cast<double>(j)*.0015)}});
+      }
+      Observations obs;obs.epoch=1;obs.receipt_ros_ns=2000000000LL+i*50000000LL;
+      f.port.observe(obs);
+    }
+    check(f.port.can_begin_episode()!=encoder_gap,
+      "slow observer ticks preserve buffered encoder continuity; a real encoder gap still blocks entry");
+    f.environment.measured_available=false;
+    check(!f.port.can_begin_episode(),"buffered encoder history cannot replace current workcell evidence");
   }
 }
 void movement_tests() {
@@ -424,6 +453,7 @@ int main() {
     operator_halt_adapter_tests();
     automatic_history_tests();
     bounded_history_tests();
+    buffered_encoder_history_tests();
     movement_tests(); binding_tests(); cancellation_tests(); tool_and_base_tests(); composition_tests();
     std::cout << checks << " multi-arm recovery adapter checks passed\n"; return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

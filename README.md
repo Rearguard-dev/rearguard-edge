@@ -51,6 +51,7 @@ recovery controller is ready.
 | `rearguard start` | Start the background service. |
 | `rearguard status` | Show service state, robot/profile assignment, ROS domain, critic state and reported recovery readiness. |
 | `rearguard stop` | Stop the background service and its managed processes. |
+| `rearguard restart` | Restart the service with its saved configuration and show its current status. |
 | `rearguard events` | Read device events; add `--follow` to stream them. |
 | `rearguard profile` | Show the selected profile, embodiment, failure propositions, linked recovery actions, modes and last-hour incident counts. |
 | `rearguard history` | Show the local incident timeline, newest first. |

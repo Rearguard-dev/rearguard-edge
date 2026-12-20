@@ -223,6 +223,14 @@ bool AdapterRecoveryLibraryPort::validate_stage(const RecoveryStage &stage) cons
 void AdapterRecoveryLibraryPort::observe(const Observations &obs) {
   observations_ = obs; environment_.observe(obs);
   if (history_enabled_) {
+    const auto joint_samples = bounded_history(config_) ? environment_.take_joint_history(obs.receipt_ros_ns) : Json(nullptr);
+    if (joint_samples.is_array()) {
+      // Consume encoder samples in source order, independent of inference and
+      // workcell-message cadence. Entry still requires fresh workcell facts.
+      for (const auto &sample : joint_samples)
+        history_.observe(sample, obs.epoch, sample.at("t_ns").get<Ns>());
+      return;
+    }
     const auto measured = environment_.measured_state();
     // Workcell facts and encoder samples arrive independently. A tick without
     // a matched state contributes no sample. History still checks the actual
@@ -231,8 +239,10 @@ void AdapterRecoveryLibraryPort::observe(const Observations &obs) {
   }
 }
 bool AdapterRecoveryLibraryPort::can_begin_episode() const {
-  return !history_enabled_ || (!environment_.measured_state().is_null() &&
-    history_.ready(observations_.epoch, observations_.receipt_ros_ns));
+  if (!history_enabled_) return true;
+  const auto measured = environment_.measured_state();
+  return measured.is_object() && (!bounded_history(config_) || motion_facts_ready(config_, measured)) &&
+    history_.ready(observations_.epoch, observations_.receipt_ros_ns);
 }
 bool AdapterRecoveryLibraryPort::begin_episode() {
   history_plan_ = nullptr;

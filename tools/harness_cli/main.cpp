@@ -784,7 +784,7 @@ int run_main(int argc, char** argv) {
 
     if (cmd == "profile" || cmd == "history" || cmd == "investigate")
         return harness::cli::operator_main(cmd, argc - 2, argv + 2);
-    if (cmd == "status" || cmd == "start" || cmd == "stop")
+    if (cmd == "status" || cmd == "start" || cmd == "stop" || cmd == "restart")
         return harness::cli::lifecycle_main(cmd, argc - 2, argv + 2);
 
     if (cmd == "--version") {

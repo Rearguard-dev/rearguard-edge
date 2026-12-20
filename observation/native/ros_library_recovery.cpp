@@ -9,6 +9,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <chrono>
+#include <deque>
 #include <algorithm>
 #include <cmath>
 #include <future>
@@ -30,6 +31,8 @@ class RosWorkcellChannel final : public RecoveryWorkcellChannel {
   std::mutex mutex_;
   RecoveryChannelMessage state_, ack_;
   Json joints_, binding_;
+  std::deque<Json> joint_history_;
+  bool collect_joint_history_ = false;
   Ns joint_receipt_ = -1;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joints_sub_;
   rclcpp::Subscription<String>::SharedPtr state_sub_, ack_sub_;
@@ -68,6 +71,8 @@ public:
       {
         std::scoped_lock lock(mutex_);
         binding_ = binding; joints_ = nullptr; joint_receipt_ = -1; state_ = {}; ack_ = {};
+        joint_history_.clear();
+        collect_joint_history_ = binding.at("recovery_adapters").value("history", Json::object()).value("mode", "") == "bounded_measured";
       }
       const auto input_binding = std::make_shared<const Json>(binding);
       node_->set_parameter(rclcpp::Parameter("use_sim_time", binding.value("clock", "") == "ros_sim"));
@@ -106,10 +111,26 @@ public:
           std::scoped_lock lock(mutex_);
           joints_ = {{"joint_t_ns", stamp}, {"nominal_positions", positions}, {"arm_positions", arm}, {"arm_velocities", velocities}};
           joint_receipt_ = monotonic_ns();
+          if (collect_joint_history_) {
+            if (!joint_history_.empty() && stamp < joint_history_.back().at("t_ns").get<Ns>())
+              joint_history_.clear();
+            joint_history_.push_back({{"t_ns", stamp}, {"arm_positions", std::move(arm)}});
+            if (joint_history_.size() > 2048) joint_history_.pop_front();
+          }
         });
       controllers_ = node_->create_client<controller_manager_msgs::srv::ListControllers>("/" + manager + "/list_controllers");
       return true;
     } catch (...) { return false; }
+  }
+  Json take_joint_history(Ns through) override {
+    std::scoped_lock lock(mutex_);
+    if (!collect_joint_history_) return nullptr;
+    Json samples = Json::array();
+    while (!joint_history_.empty() && joint_history_.front().at("t_ns").get<Ns>() <= through) {
+      samples.push_back(std::move(joint_history_.front()));
+      joint_history_.pop_front();
+    }
+    return samples;
   }
   RecoveryChannelMessage state() override {
     std::scoped_lock lock(mutex_);

@@ -174,11 +174,11 @@ void export_pending_windows(const fs::path &store, const fs::path &session,const
   require(lock >= 0 && ::flock(lock, LOCK_EX | LOCK_NB) == 0,
           "another harness service is already running");
   ::fcntl(lock, F_SETFD, FD_CLOEXEC);
-  atomic_json(pid_path(), ::getpid());
   ::signal(SIGINT, stop_handler);
   ::signal(SIGTERM, stop_handler);
-  record_event("service", "started", "success", {{"pid", ::getpid()}});
   write_status("starting", config);
+  atomic_json(pid_path(), ::getpid());
+  record_event("service", "started", "success", {{"pid", ::getpid()}});
 
   // Migrate releases that persisted a bundled embodiment preset. Those names
   // are no longer runtime bindings; a fresh structural binding is compiled
@@ -610,12 +610,21 @@ Json service_command(const Options &options) {
     if (options.values.contains("--backend-url")) changes["backend_url"] = options.need("--backend-url");
     return start(changes);
   }
-  if (options.command == "status") {
+  if (options.command == "status" || options.command == "restart") {
     options.allow("");
+    Json restarted;
+    if (options.command == "restart") {
+      stop_service_if_running();
+      restarted = start(Json::object());
+    }
     auto result = load_or_empty(status_path());
     if (result.empty()) result = {{"state", "not_started"}};
     result["running"] = alive(read_pid());
     result["state_dir"] = service_root().string();
+    if (options.command == "restart") {
+      require(result.at("running") == true, "harness service exited during restart");
+      result["pid"] = restarted.at("pid");
+    }
     return result;
   }
   if (options.command == "stop") {

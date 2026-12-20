@@ -381,13 +381,18 @@ int lifecycle_main(const std::string &command, int argc, char **argv) {
     }
     if (command == "status") (void)optional_json(state_root() / "service/status.json");
     auto result = service_command(Options(static_cast<int>(args.size()), args.data()));
-    if (command == "status") {
+    const bool show_status = command == "status" || command == "restart";
+    if (show_status) {
       const auto saved_config = optional_json(state_root() / "service/config.json");
       if (!saved_config.empty()) result["config"] = saved_config;
     }
     if (json) { std::cout << result.dump(2) << '\n'; return 0; }
-    ui::heading(command == "status" ? "Status" : "Service");
-    if (command != "status") {
+    ui::heading(show_status ? "Status" : "Service");
+    if (command == "restart") {
+      ui::success("Service restarted.");
+      ui::field("Process", text(result, "pid"));
+    }
+    if (!show_status) {
       const auto state = text(result, "status");
       ui::success(state == "not_running" ? "Service is already stopped." :
                state == "stopped" ? "Service stopped." :

@@ -25,6 +25,8 @@ struct RecoveryEnvironment {
   virtual void observe(const Observations &) = 0;
   virtual RecoveryEvidence test(const std::string &) = 0;
   virtual Json measured_state() const = 0;
+  // Null means the transport has no independent encoder history source.
+  virtual Json take_joint_history(Ns) { return nullptr; }
   // measured_state: epoch, t_ns, scene_revision, arm_positions, arm_velocities,
   // disengaged, payload_modelled; optional tool facts remain explicit.
   virtual bool owns(const std::string &resource) const = 0;

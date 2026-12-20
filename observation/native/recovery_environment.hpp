@@ -12,6 +12,7 @@ struct RecoveryWorkcellChannel {
   virtual ~RecoveryWorkcellChannel() = default;
   virtual bool configure(const Json &, const Json &) = 0;
   virtual RecoveryChannelMessage state() = 0;
+  virtual Json take_joint_history(Ns) { return nullptr; }
   virtual RecoveryChannelMessage acknowledgement() = 0;
   virtual bool owns(const std::string &, const Json &) = 0;
   virtual bool send(const Json &) = 0;
@@ -35,6 +36,7 @@ public:
   void observe(const Observations &) override;
   RecoveryEvidence test(const std::string &) override;
   Json measured_state() const override;
+  Json take_joint_history(Ns) override;
   bool owns(const std::string &) const override;
   bool quiescent() const override;
   bool prepare_client(const Json &, const Json &) override;

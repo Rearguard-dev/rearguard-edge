@@ -21,6 +21,7 @@ void print_help() {
   command_line("start", "Start the background service");
   command_line("status", "Show service and monitoring state");
   command_line("stop", "Stop the background service");
+  command_line("restart", "Restart the background service and show its status");
   command_line("events [--follow]", "Read device events");
   ui::section("Profile and incidents");
   command_line("profile", "Show the selected profile and failure propositions");
@@ -44,6 +45,7 @@ bool print_command_help(const std::string &command) {
     {"connect", "rearguard connect [--name DEVICE] [--scan-settle-ms 5000] [--scan-parallelism 16] [--json]\nPair this device in the web app, discover ROS, then start the service.\nExample: rearguard connect --name warehouse-arm"},
     {"start", "rearguard start [--config FILE] [--robot-id UUID] [--domain-id N] [--storage mcap|sqlite3] [--credentials FILE] [--backend-url URL] [--json]\nStart the background supervisor. Check monitoring readiness with rearguard status.\nExample: rearguard start"},
     {"stop", "rearguard stop [--json]\nStop the background supervisor and its managed processes.\nExample: rearguard stop"},
+    {"restart", "rearguard restart [--json]\nStop and start the background service using its saved configuration, then show its current status.\nExample: rearguard restart"},
     {"status", "rearguard status [--json]\nShow service state, robot assignment, critic and recovery readiness.\nExample: rearguard status"},
     {"profile", "rearguard profile [--store DIR] [--json]\nShow the device's selected profile, embodiment, failure propositions, configured online/shadow modes, linked recoveries and incident counts for the last hour.\n--store inspects another local profile without selecting or activating it.\nExample: rearguard profile"},
     {"history", "rearguard history [--hours N] [--limit N] [--store DIR] [--json]\nList incidents newest first. Defaults: last 24 hours, at most 50 entries.\n--hours 0 includes all locally recorded incidents. Unknown wall times are shown separately and excluded from hourly counts. Test injections remain labeled.\nExample: rearguard history --hours 1"},

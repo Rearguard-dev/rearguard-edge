@@ -19,7 +19,7 @@ if(NOT HELP_RESULT EQUAL 0)
   message(FATAL_ERROR "help command failed: ${HELP_ERROR}${HELP_OUTPUT}")
 endif()
 foreach(EXPECTED
-    "connect" "start" "status" "stop" "events"
+    "connect" "start" "status" "stop" "restart" "events"
     "profile" "history" "investigate" "scan" "workflow"
     "update" "purge" "uninstall" "--version")
   string(FIND "${HELP_OUTPUT}" "${EXPECTED}" FOUND_AT)
@@ -59,6 +59,29 @@ execute_process(
   ERROR_VARIABLE STOP_ERROR)
 if(NOT STOP_RESULT EQUAL 0 OR NOT STOP_OUTPUT MATCHES "not_running")
   message(FATAL_ERROR "stop alias failed: ${STOP_ERROR}${STOP_OUTPUT}")
+endif()
+
+set(LIFECYCLE_COMMAND "${CMAKE_COMMAND}" -E env
+    "REARGUARD_STATE_DIR=${STATE_ROOT}" "XDG_CONFIG_HOME=${TEST_ROOT}/config" "${CLI}")
+execute_process(COMMAND ${LIFECYCLE_COMMAND} start --domain-id 71 --json
+                RESULT_VARIABLE START_RESULT OUTPUT_VARIABLE START_OUTPUT ERROR_VARIABLE START_ERROR
+                TIMEOUT 10)
+execute_process(COMMAND ${LIFECYCLE_COMMAND} restart --json
+                RESULT_VARIABLE RESTART_RESULT OUTPUT_VARIABLE RESTART_OUTPUT ERROR_VARIABLE RESTART_ERROR
+                TIMEOUT 10)
+execute_process(COMMAND ${LIFECYCLE_COMMAND} stop --json
+                RESULT_VARIABLE CLEANUP_RESULT OUTPUT_VARIABLE CLEANUP_OUTPUT ERROR_VARIABLE CLEANUP_ERROR
+                TIMEOUT 10)
+if(NOT START_RESULT STREQUAL "0" OR NOT RESTART_RESULT STREQUAL "0" OR
+   NOT CLEANUP_RESULT STREQUAL "0")
+  message(FATAL_ERROR "restart cycle failed: ${START_ERROR}${START_OUTPUT}${RESTART_ERROR}${RESTART_OUTPUT}${CLEANUP_ERROR}${CLEANUP_OUTPUT}")
+endif()
+string(JSON START_PID GET "${START_OUTPUT}" pid)
+string(JSON RESTART_PID GET "${RESTART_OUTPUT}" pid)
+string(JSON RESTART_RUNNING GET "${RESTART_OUTPUT}" running)
+string(JSON RESTART_DOMAIN GET "${RESTART_OUTPUT}" config domain_id)
+if(START_PID STREQUAL RESTART_PID OR NOT RESTART_RUNNING OR NOT RESTART_DOMAIN EQUAL 71)
+  message(FATAL_ERROR "restart did not replace the process, preserve configuration, and report status: ${RESTART_OUTPUT}")
 endif()
 
 execute_process(

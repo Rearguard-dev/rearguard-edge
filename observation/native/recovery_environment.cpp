@@ -2,6 +2,7 @@
 #include "execution_binding.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace harness::observation {
@@ -57,6 +58,8 @@ bool ChannelRecoveryEnvironment::send(Json message) {
 void ChannelRecoveryEnvironment::observe(const Observations &value) {
   if (observed_ && (value.epoch != observations_.epoch || value.receipt_ros_ns < observations_.receipt_ros_ns)) {
     (void)cancel("recovery observation epoch changed");
+    // Samples already received cannot be assigned to the new epoch.
+    (void)channel_.take_joint_history(std::numeric_limits<Ns>::max());
     observed_ = false;
     context_sent_monotonic_ns_ = -1;
     measured_ = {}; acknowledgement_ = {};
@@ -101,6 +104,13 @@ Json ChannelRecoveryEnvironment::fresh(const RecoveryChannelMessage &message) co
   } catch (...) { return nullptr; }
 }
 Json ChannelRecoveryEnvironment::measured_state() const { return fresh(measured_); }
+Json ChannelRecoveryEnvironment::take_joint_history(Ns through) {
+  if (!configured_ || !observed_) return nullptr;
+  auto samples = channel_.take_joint_history(through);
+  if (samples.is_array())
+    for (auto &sample : samples) sample["epoch"] = observations_.epoch;
+  return samples;
+}
 RecoveryEvidence ChannelRecoveryEnvironment::test(const std::string &predicate) {
   try {
     const auto state = measured_state();
