@@ -25,9 +25,11 @@ and binds deterministic ROS interfaces using the actual bus calibration.
 Without a local advanced workspace configuration, provisioning selects
 `bounded_measured`. This is a separate capability from scene-checked history
 recovery. The installed recipe settles the arm, selects a continuous measured approach
-from the preceding five seconds within the bounded joint excursion, retreats
+from up to five seconds of history within the bounded joint excursion, retreats
 along it, advances a quarter second along that original approach, then performs
-the existing transactional policy handback.
+the existing transactional policy handback. Entry requires at least one second
+of continuous recent encoder history. A gap over 100 ms cuts off older motion;
+the controller never retreats across that gap.
 It requires real history and a separated retreat target; a stationary-only
 history cannot be reported as a successful retreat. It does not invent a
 checkpoint or replay policy chunks. Each movement is limited to 0.5 rad excursion per arm joint and 30 s,

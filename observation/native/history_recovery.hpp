@@ -1,6 +1,7 @@
 #pragma once
 #include "common.hpp"
 #include <deque>
+#include <optional>
 
 namespace harness::observation {
 // Measured arm history only. Command chunks and gripper commands are never
@@ -13,10 +14,13 @@ class RecoveryMotionHistory {
   Ns epoch_ = -1, frozen_epoch_ = -1, reference_ = -1;
   Ns max_gap_ = 100000000;
   double lookback_ = 5, alignment_ = .5, observation_velocity_scale_ = 1;
+  double minimum_history_ = 5;
   bool invalid_ = false;
+  std::optional<Ns> history_start(Ns epoch, Ns now) const;
   Json at(Ns) const;
 public:
-  void configure(const Json &arm, double lookback_s = 5, double alignment_s = .5, double observation_velocity_scale = 1);
+  void configure(const Json &arm, double lookback_s = 5, double alignment_s = .5,
+                 double observation_velocity_scale = 1, std::optional<double> minimum_history_s = {});
   void observe(const Json &measured, Ns epoch, Ns now);
   bool ready(Ns epoch, Ns now) const;
   bool freeze(Ns epoch, Ns now, double max_excursion_rad = 0);

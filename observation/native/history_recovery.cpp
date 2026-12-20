@@ -16,13 +16,17 @@ Json interpolate(const Json &a, const Json &b, double fraction) {
   return result;
 }
 }
-void RecoveryMotionHistory::configure(const Json &arm, double lookback_s, double alignment_s, double observation_velocity_scale) {
+void RecoveryMotionHistory::configure(const Json &arm, double lookback_s, double alignment_s,
+                                      double observation_velocity_scale, std::optional<double> minimum_history_s) {
   require(std::isfinite(lookback_s) && lookback_s >= 1 && lookback_s <= 10 &&
           std::isfinite(alignment_s) && alignment_s > 0 && alignment_s <= 1 &&
           alignment_s < lookback_s, "invalid automatic history recovery horizon");
   require(std::isfinite(observation_velocity_scale) && observation_velocity_scale>=1 && observation_velocity_scale<=10,
     "invalid history observation continuity threshold");
   observation_velocity_scale_=observation_velocity_scale;
+  const double minimum = minimum_history_s.value_or(lookback_s);
+  require(std::isfinite(minimum) && minimum >= 1 && minimum > alignment_s && minimum <= lookback_s,
+          "invalid minimum measured recovery history");
   const auto n = arm.at("joint_order").size();
   require(n > 0 && n <= 64, "invalid history arm dimensions");
   for (const auto *key : {"lower","upper","velocity","acceleration"})
@@ -31,7 +35,7 @@ void RecoveryMotionHistory::configure(const Json &arm, double lookback_s, double
     require(arm.at("lower")[i].get<double>() < arm.at("upper")[i].get<double>() &&
             arm.at("velocity")[i].get<double>() > 0 && arm.at("acceleration")[i].get<double>() > 0,
             "invalid history arm bounds");
-  arm_ = arm; lookback_ = lookback_s; alignment_ = alignment_s;
+  arm_ = arm; lookback_ = lookback_s; alignment_ = alignment_s; minimum_history_ = minimum;
   samples_.clear(); frozen_.clear(); epoch_ = frozen_epoch_ = reference_ = -1; invalid_ = false;
 }
 void RecoveryMotionHistory::observe(const Json &state, Ns epoch, Ns now) {
@@ -64,25 +68,33 @@ void RecoveryMotionHistory::observe(const Json &state, Ns epoch, Ns now) {
     samples_.clear();
   }
 }
-bool RecoveryMotionHistory::ready(Ns epoch, Ns now) const {
+std::optional<Ns> RecoveryMotionHistory::history_start(Ns epoch, Ns now) const {
   if (invalid_ || epoch != epoch_ || samples_.size() < 2 || now < samples_.back().t ||
-      now-samples_.back().t > max_gap_) return false;
+      now-samples_.back().t > max_gap_) return std::nullopt;
   const Ns target = now-static_cast<Ns>(lookback_*1e9);
-  if (samples_.front().t > target) return false;
-  for (std::size_t i = 1; i < samples_.size(); ++i)
-    if (samples_[i].t >= target && samples_[i].t-samples_[i-1].t > max_gap_) return false;
-  return true;
+  std::size_t first = samples_.size()-1;
+  while (first > 0 && samples_[first].t > target &&
+         samples_[first].t-samples_[first-1].t <= max_gap_)
+    --first;
+  const Ns start = std::max(target, samples_[first].t);
+  if (samples_.back().t <= start || now-start < static_cast<Ns>(minimum_history_*1e9))
+    return std::nullopt;
+  return start;
 }
+bool RecoveryMotionHistory::ready(Ns epoch, Ns now) const { return history_start(epoch, now).has_value(); }
 Json RecoveryMotionHistory::at(Ns stamp) const {
+  if (stamp == samples_.front().t) return samples_.front().q;
   for (std::size_t i = 1; i < samples_.size(); ++i)
-    if (samples_[i].t >= stamp) return interpolate(samples_[i-1].q, samples_[i].q,
+    if (samples_[i].t == stamp) return samples_[i].q;
+    else if (samples_[i].t > stamp) return interpolate(samples_[i-1].q, samples_[i].q,
       static_cast<double>(stamp-samples_[i-1].t)/static_cast<double>(samples_[i].t-samples_[i-1].t));
   return samples_.back().q;
 }
 bool RecoveryMotionHistory::freeze(Ns epoch, Ns now, double max_excursion_rad) {
   frozen_.clear(); frozen_epoch_ = reference_ = -1;
-  if (!ready(epoch, now)) return false;
-  const Ns target = now-static_cast<Ns>(lookback_*1e9);
+  const auto start = history_start(epoch, now);
+  if (!start) return false;
+  const Ns target = *start;
   frozen_.push_back({target, at(target)});
   for (const auto &sample : samples_) if (sample.t > target) frozen_.push_back(sample);
   if (frozen_.back().t < now) frozen_.push_back({now, samples_.back().q});

@@ -149,7 +149,9 @@ bool AdapterRecoveryLibraryPort::configure(const RecoveryRecipe &recipe, const J
       require(!history_enabled_, "one automatic retreat reference per episode required");
       history_enabled_ = true;
       history_.configure(arm, stage.parameters.at("lookback_ms").get<double>()/1000,
-                         stage.parameters.at("alignment_lead_ms").get<double>()/1000, bounded_history(config_) ? 10.0 : 1.0);
+                         stage.parameters.at("alignment_lead_ms").get<double>()/1000,
+                         bounded_history(config_) ? 10.0 : 1.0,
+                         bounded_history(config_) ? std::optional<double>(1.0) : std::nullopt);
     }
     if (history_enabled_) {
       require(recipe.manifest.value("recovery_action", "") == "retreat_checkpoint" &&

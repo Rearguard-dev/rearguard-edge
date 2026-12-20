@@ -250,11 +250,19 @@ void buffered_encoder_history_tests() {
         f.environment.encoder_batch.push_back({{"epoch",1},{"t_ns",2000000000LL+j*50000000LL},
           {"arm_positions",std::vector<double>(5,static_cast<double>(j)*.0015)}});
       }
+      f.environment.state["arm_positions"] = std::vector<double>(5, static_cast<double>(i)*.0015);
       Observations obs;obs.epoch=1;obs.receipt_ros_ns=2000000000LL+i*50000000LL;
       f.port.observe(obs);
+      if (encoder_gap && i==64)
+        check(!f.port.can_begin_episode(),"a fresh encoder gap blocks entry until enough new history exists");
     }
-    check(f.port.can_begin_episode()!=encoder_gap,
-      "slow observer ticks preserve buffered encoder continuity; a real encoder gap still blocks entry");
+    check(f.port.can_begin_episode(),"bounded entry recovers from older encoder gaps using the continuous suffix");
+    if (encoder_gap) {
+      check(f.port.begin_episode() && f.port.start(f.recipe.stages[1]),"continuous suffix supports bounded retreat");
+      for (const auto &point : f.transport.sent.back().request.at("points"))
+        check(point.at("positions")[0].get<double>() >= 62*.0015-1e-10,
+              "bounded retreat cannot cross an actual encoder gap");
+    }
     f.environment.measured_available=false;
     check(!f.port.can_begin_episode(),"buffered encoder history cannot replace current workcell evidence");
   }
